@@ -18,6 +18,10 @@ func quoteIdent(name string) string {
 	return pgx.Identifier{name}.Sanitize()
 }
 
+// urlColumns lists the urls columns in the same order as the URL struct fields.
+// Never use SELECT *: adding a column would silently break the positional scan.
+const urlColumns = "id, short_url, long_url, created_at, updated_at, user_id"
+
 const pgUniqueViolation = "23505"
 
 func isUniqueViolation(err error) bool {
@@ -86,7 +90,7 @@ func getOneFromDatabase(tableName, condition string, document any, args ...any) 
 		return nil, fmt.Errorf("getOneFromDatabase: document must be a non-nil *URL, got %T", document)
 	}
 
-	query := "SELECT * FROM " + quoteIdent(tableName) + " WHERE " + condition + " LIMIT 1"
+	query := "SELECT " + urlColumns + " FROM " + quoteIdent(tableName) + " WHERE " + condition + " LIMIT 1"
 
 	row := dbPool.QueryRow(context.Background(), query, args...)
 
@@ -108,14 +112,21 @@ func getOneFromDatabase(tableName, condition string, document any, args ...any) 
 	return doc, nil
 }
 
-func getManyFromDatabase(tableName, condition string, args ...any) (pgx.Rows, error) {
-	query := "SELECT * FROM " + quoteIdent(tableName) + " WHERE " + condition
-	return dbPool.Query(context.Background(), query, args...)
+func getManyFromDatabase(qry, tableName string, args ...any) (pgx.Rows, error) {
+
+	query := "SELECT " + urlColumns + " FROM " + quoteIdent(tableName) + " WHERE " + qry
+
+	response, err := dbPool.Query(context.Background(), query, args...)
+	if err != nil {
+		return nil, err
+	}
+
+	return response, nil
 }
 
 func getAllFromDatabase(tableName string) (pgx.Rows, error) { // Get all of the database table's documents
 
-	query := "SELECT * FROM " + quoteIdent(tableName)
+	query := "SELECT " + urlColumns + " FROM " + quoteIdent(tableName)
 
 	docs, err := dbPool.Query(context.Background(), query)
 	if err != nil {
