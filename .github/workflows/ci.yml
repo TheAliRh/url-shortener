@@ -40,7 +40,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version-file: backend/go.mod
+          go-version-file: go.mod
       - run: go vet -tags integration ./...
       - run: go test -race -count=1 -tags integration -coverprofile=coverage.out ./...
       - run: go tool cover -func=coverage.out | tail -1
