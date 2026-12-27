@@ -54,7 +54,7 @@ func initURLSafety() error {
 	}
 
 	if key := os.Getenv("SafeBrowsingAPIKey"); key != "" {
-		safeBrowsing = &sbClient{apiKey: key, http: &http.Client{Timeout: 3 * time.Second}}
+		safeBrowsing = &sbClient{apiKey: key, http: &http.Client{Timeout: 3 * time.Second}, endpoint: safeBrowsingEndpoint}
 	} else {
 		log.Printf("[WARN] SafeBrowsingAPIKey is not set: Safe Browsing checks are disabled")
 	}
@@ -108,12 +108,14 @@ func asciiHost(h string) (string, error) {
 // blocklistReason returns "" if the host is allowed, or a short reason.
 // A listed domain also blocks all of its subdomains.
 func blocklistReason(host string) string {
+	// IP literals first: IDNA conversion rejects IPv6 colons, which would hide the real reason.
+	if _, err := netip.ParseAddr(strings.TrimSpace(host)); err == nil {
+		return "raw IP address"
+	}
+
 	h, err := asciiHost(host)
 	if err != nil {
 		return "invalid host"
-	}
-	if _, err := netip.ParseAddr(h); err == nil {
-		return "raw IP address"
 	}
 
 	p := blockedHosts.Load()
@@ -182,9 +184,12 @@ func reloadBlocklistOnSIGHUP(path string) {
 
 // ------------------------------------------------------------ safe browsing
 
+const safeBrowsingEndpoint = "https://safebrowsing.googleapis.com/v5/urls:search"
+
 type sbClient struct {
-	apiKey string
-	http   *http.Client
+	apiKey   string
+	http     *http.Client
+	endpoint string // overridable so tests can point at a fake server
 }
 
 type sbResponse struct {
@@ -199,7 +204,7 @@ type sbResponse struct {
 // query string, so it can never end up in an error message or access log.
 func (s *sbClient) lookup(ctx context.Context, rawURL string) (threats []string, cache time.Duration, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		"https://safebrowsing.googleapis.com/v5/urls:search?urls="+url.QueryEscape(rawURL), nil)
+		s.endpoint+"?urls="+url.QueryEscape(rawURL), nil)
 	if err != nil {
 		return nil, 0, err
 	}
