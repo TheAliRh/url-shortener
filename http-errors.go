@@ -45,6 +45,8 @@ var errorMappings = []errorMapping{
 	{ErrNotFound, http.StatusNotFound, "Short URL not found"},
 	{ErrInvalid, http.StatusBadRequest, "Invalid request"},
 	{ErrUnauthorized, http.StatusUnauthorized, "Unauthorized"},
+	{ErrBlockedURL, http.StatusUnprocessableEntity, "This link can't be shortened because it may be unsafe."},
+	{ErrSafetyUnavailable, http.StatusServiceUnavailable, "Couldn't verify this link right now. Try again shortly."},
 }
 
 // statusFor maps an error to an HTTP status and a client-safe message.
