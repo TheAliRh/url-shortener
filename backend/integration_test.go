@@ -754,3 +754,32 @@ func TestIntegrationCascadeDeleteRemovesUserData(t *testing.T) {
 		}
 	}
 }
+
+func TestIntegrationInitCacheSelectsDB(t *testing.T) {
+	if os.Getenv("CacheHost") == "" {
+		t.Skip("CacheHost not set")
+	}
+	old := redisDB
+	t.Cleanup(func() { redisDB = old }) // other tests share this client
+
+	for raw, want := range map[string]int{"": 0, "0": 0, "1": 1} {
+		t.Run("CacheDB="+raw, func(t *testing.T) {
+			t.Setenv("CacheDB", raw)
+			if err := initCache(); err != nil {
+				t.Fatal(err)
+			}
+			defer redisDB.Close()
+			if got := redisDB.Options().DB; got != want {
+				t.Errorf("DB = %d, want %d", got, want)
+			}
+		})
+	}
+
+	t.Run("out of range", func(t *testing.T) {
+		t.Setenv("CacheDB", "100000")
+		if err := initCache(); err == nil {
+			redisDB.Close()
+			t.Fatal("want error for a database index Redis doesn't have")
+		}
+	})
+}
