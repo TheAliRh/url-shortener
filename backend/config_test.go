@@ -1,0 +1,39 @@
+package main
+
+import "testing"
+
+func TestServerAddress(t *testing.T) {
+	tests := []struct {
+		name    string
+		host    string
+		port    string
+		want    string
+		wantErr bool
+	}{
+		{name: "hostname", host: "localhost", port: "8080", want: "localhost:8080"},
+		{name: "all interfaces", host: "", port: "8080", want: ":8080"},
+		{name: "IPv6", host: "::1", port: "8080", want: "[::1]:8080"},
+		{name: "lowest port", host: "localhost", port: "1", want: "localhost:1"},
+		{name: "highest port", host: "localhost", port: "65535", want: "localhost:65535"},
+		{name: "empty", port: "", wantErr: true},
+		{name: "not a number", port: "abc", wantErr: true},
+		{name: "zero", port: "0", wantErr: true},
+		{name: "negative", port: "-1", wantErr: true},
+		{name: "plus sign", port: "+80", wantErr: true},
+		{name: "decimal", port: "80.5", wantErr: true},
+		{name: "surrounding space", port: " 80 ", wantErr: true},
+		{name: "too high", port: "65536", wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := serverAddress(tt.host, tt.port)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("serverAddress(%q, %q) error = %v, wantErr %v", tt.host, tt.port, err, tt.wantErr)
+			}
+			if got != tt.want {
+				t.Errorf("serverAddress(%q, %q) = %q, want %q", tt.host, tt.port, got, tt.want)
+			}
+		})
+	}
+}
