@@ -23,7 +23,7 @@ func main() {
 		log.Fatalf("[FATAL] loading .env: %v", err)
 	}
 
-	addr, err := serverAddress(os.Getenv("Host"), os.Getenv("Port"))
+	addr, err := serverAddressFromEnv()
 	if err != nil {
 		log.Fatalf("[FATAL] config: %v", err)
 	}
