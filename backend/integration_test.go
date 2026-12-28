@@ -12,6 +12,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -782,4 +783,69 @@ func TestIntegrationInitCacheSelectsDB(t *testing.T) {
 			t.Fatal("want error for a database index Redis doesn't have")
 		}
 	})
+}
+
+// A locked urls table makes every query on it wait, so a request only finishes
+// early if its context reaches the database.
+func TestIntegrationURLQueriesStopWithRequest(t *testing.T) {
+	r := setupIntegration(t)
+	u := newUser(t, r)
+	code := createLink(t, r, u, "https://example.com/context")
+
+	tx, err := dbPool.Begin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(context.Background(), "LOCK TABLE urls IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name, method, path, body string
+	}{
+		{"create", "POST", "/api/url/shorten", `{"long_url":"https://example.com/new"}`},
+		{"get", "GET", "/api/url/shortened/" + code, ""},
+		{"list", "GET", "/api/url/", ""},
+		{"redirect", "GET", "/" + code, ""},
+		{"delete", "DELETE", "/api/url/shortened/" + code, ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := redisDB.Set(context.Background(), code, "not json", time.Minute).Err(); err != nil {
+				t.Fatal(err)
+			}
+			reqCtx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			defer cancel()
+
+			req := httptest.NewRequest(tt.method, tt.path, strings.NewReader(tt.body)).WithContext(reqCtx)
+			req.Header.Set("Authorization", "Bearer "+u.token)
+			req.Header.Set("Content-Type", "application/json")
+			req.RemoteAddr = u.ip + ":4000"
+			w := httptest.NewRecorder()
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				r.ServeHTTP(w, req)
+			}()
+
+			select {
+			case <-done:
+				wantStatus(t, w, http.StatusInternalServerError)
+			case <-time.After(5 * time.Second):
+				_ = tx.Rollback(context.Background()) // release the query
+				<-done
+				t.Fatal("request kept waiting on the database after its context ended")
+			}
+
+			if tt.name == "delete" {
+				n, err := redisDB.Exists(context.Background(), code).Result()
+				if err != nil || n != 0 {
+					t.Errorf("cache entry left after cancelled delete (n=%d, err=%v)", n, err)
+				}
+			}
+		})
+	}
 }
