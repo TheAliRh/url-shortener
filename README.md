@@ -180,7 +180,8 @@ Backend configuration is documented in `backend/.env.example`.
 
 | Variable | Purpose |
 |---|---|
-| `Host`, `Port` | Backend bind address |
+| `PORT` | Backend listening port, 1–65535 (required) |
+| `HOST` | Backend listening host (optional; empty means all interfaces) |
 | `BaseURL` | Public base URL used to generate short links |
 | `DBHost`, `DBPort`, `DBUser`, `DBPassword`, `DBName`, `DBSSLMode` | PostgreSQL connection |
 | `CacheHost`, `CachePort`, `CachePassword`, `CacheDB`, `CacheTLS` | Redis connection |
