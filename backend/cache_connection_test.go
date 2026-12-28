@@ -1,21 +1,33 @@
 package main
 
-import (
-	"strings"
-	"testing"
-)
+import "testing"
 
-// Bad values are rejected before any connection is made, so no Redis is needed.
-func TestInitCacheRejectsBadCacheDB(t *testing.T) {
-	t.Setenv("CacheHost", "localhost")
-	t.Setenv("CachePort", "6379")
+func TestParseCacheDB(t *testing.T) {
+	tests := []struct {
+		name    string
+		raw     string
+		want    int
+		wantErr bool
+	}{
+		{name: "empty defaults to 0", raw: "", want: 0},
+		{name: "zero", raw: "0", want: 0},
+		{name: "one", raw: "1", want: 1},
+		{name: "multiple digits", raw: "15", want: 15},
+		{name: "not a number", raw: "abc", wantErr: true},
+		{name: "negative", raw: "-1", wantErr: true},
+		{name: "decimal", raw: "1.5", wantErr: true},
+		{name: "leading space", raw: " 1", wantErr: true},
+		{name: "overflow", raw: "99999999999999999999", wantErr: true},
+	}
 
-	for _, raw := range []string{"abc", "-1", "1.5", " 1", "99999999999999999999"} {
-		t.Run(raw, func(t *testing.T) {
-			t.Setenv("CacheDB", raw)
-			err := initCache()
-			if err == nil || !strings.Contains(err.Error(), "invalid CacheDB") {
-				t.Fatalf("initCache() with CacheDB=%q: got %v, want invalid CacheDB error", raw, err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := parseCacheDB(tt.raw)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("parseCacheDB(%q) error = %v, wantErr %v", tt.raw, err, tt.wantErr)
+			}
+			if got != tt.want {
+				t.Errorf("parseCacheDB(%q) = %d, want %d", tt.raw, got, tt.want)
 			}
 		})
 	}
