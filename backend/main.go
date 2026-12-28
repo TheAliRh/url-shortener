@@ -157,7 +157,7 @@ func newRouter(middleware ...gin.HandlerFunc) *gin.Engine {
 			shortURL := c.Param("shortURL")
 
 			userID := c.GetInt64(userIDKey)
-			resp, err := deleteURL(shortURL, userID)
+			resp, err := deleteURL(c.Request.Context(), shortURL, userID)
 			if err != nil {
 				if errors.Is(err, ErrNotFound) {
 					c.JSON(http.StatusNotFound, gin.H{"error": "Short URL not found"})
@@ -174,7 +174,7 @@ func newRouter(middleware ...gin.HandlerFunc) *gin.Engine {
 
 			// Retrieve the long URL associated with the provided short URL
 			userID := c.GetInt64(userIDKey)
-			URLdoc, err := getShortURL(shortURL, userID)
+			URLdoc, err := getShortURL(c.Request.Context(), shortURL, userID)
 			if err != nil {
 				if errors.Is(err, ErrNotFound) {
 					c.JSON(http.StatusNotFound, gin.H{"error": "Short URL not found"})
@@ -193,7 +193,7 @@ func newRouter(middleware ...gin.HandlerFunc) *gin.Engine {
 			limit := queryInt(c, "limit", 50, 1, 100)
 			offset := queryInt(c, "offset", 0, 0, 1_000_000)
 
-			resp, err := getAllURLS(userID, limit, offset)
+			resp, err := getAllURLS(c.Request.Context(), userID, limit, offset)
 			if err != nil {
 				log.Printf("[ERROR] list: %v", err)
 				c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal server error"})
