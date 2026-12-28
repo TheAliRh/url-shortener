@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -25,11 +26,26 @@ func initCache() error {
 
 	password := os.Getenv("CachePassword")
 
+	cacheDB := 0
+
+	if raw := os.Getenv("CacheDB"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil {
+			return fmt.Errorf("invalid CacheDB %q: must be a non-negative integer", raw)
+		}
+
+		if parsed < 0 {
+			return fmt.Errorf("invalid CacheDB %q: must be a non-negative integer", raw)
+		}
+
+		cacheDB = parsed
+	}
+
 	options := redis.Options{
 
 		Addr:         net.JoinHostPort(host, port),
 		Password:     password,
-		DB:           0,
+		DB:           cacheDB,
 		DialTimeout:  5 * time.Second,
 		ReadTimeout:  2 * time.Second,
 		WriteTimeout: 2 * time.Second,
