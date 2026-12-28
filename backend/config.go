@@ -31,16 +31,21 @@ func initBaseURL() error {
 	return nil
 }
 
+// serverAddressFromEnv builds the listen address from HOST and PORT.
+func serverAddressFromEnv() (string, error) {
+	return serverAddress(os.Getenv("HOST"), os.Getenv("PORT"))
+}
+
 // serverAddress validates port and builds the address the server listens on.
 // An empty host means all interfaces. IPv6 hosts are given without brackets.
 func serverAddress(host, port string) (string, error) {
 	if port == "" {
-		return "", fmt.Errorf("missing required environment variable Port")
+		return "", fmt.Errorf("missing required environment variable PORT")
 	}
 
 	n, err := strconv.ParseUint(port, 10, 16)
 	if err != nil || n == 0 {
-		return "", fmt.Errorf("invalid Port %q: must be an integer from 1 to 65535", port)
+		return "", fmt.Errorf("invalid PORT %q: must be an integer from 1 to 65535", port)
 	}
 
 	return net.JoinHostPort(host, port), nil
