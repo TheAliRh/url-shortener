@@ -849,3 +849,63 @@ func TestIntegrationURLQueriesStopWithRequest(t *testing.T) {
 		})
 	}
 }
+
+func TestIntegrationURLQueries(t *testing.T) {
+	r := setupIntegration(t)
+	owner, other := newUser(t, r), newUser(t, r)
+	c := context.Background()
+
+	now := time.Now().UTC().Truncate(time.Microsecond) // PostgreSQL's precision
+	first := &URL{ShortURL: generateRandomCode(codeLength), LongURL: "https://example.com/1", CreatedAt: now, UpdatedAt: now.Add(time.Second), UserID: owner.id}
+	second := &URL{ShortURL: generateRandomCode(codeLength), LongURL: "https://example.com/2", CreatedAt: now, UpdatedAt: now, UserID: owner.id}
+	for _, u := range []*URL{first, second} {
+		if err := insertURL(c, u); err != nil {
+			t.Fatal(err)
+		}
+		if u.ID == 0 {
+			t.Fatal("insertURL did not set the ID")
+		}
+	}
+
+	duplicate := *first
+	if err := insertURL(c, &duplicate); !errors.Is(err, ErrDuplicate) {
+		t.Errorf("duplicate insert: got %v, want ErrDuplicate", err)
+	}
+
+	got, err := getURLByCodeForUser(c, first.ShortURL, owner.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != first.ID || got.ShortURL != first.ShortURL || got.LongURL != first.LongURL ||
+		!got.CreatedAt.Equal(first.CreatedAt) || !got.UpdatedAt.Equal(first.UpdatedAt) || got.UserID != owner.id {
+		t.Errorf("got %+v, want %+v", got, first)
+	}
+	if _, err := getURLByCodeForUser(c, first.ShortURL, other.id); !errors.Is(err, ErrNotFound) {
+		t.Errorf("other user's get: got %v, want ErrNotFound", err)
+	}
+	if _, err := getURLByCode(c, first.ShortURL); err != nil {
+		t.Errorf("public get: %v", err)
+	}
+	if _, err := getURLByCode(c, "missing"+first.ShortURL); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing code: got %v, want ErrNotFound", err)
+	}
+
+	page, err := listURLsByUser(c, owner.id, 1, 1)
+	if err != nil || len(page) != 1 || page[0].ID != first.ID {
+		t.Errorf("second page: got %+v, %v; want only the older link", page, err)
+	}
+	empty, err := listURLsByUser(c, other.id, 10, 0)
+	if err != nil || empty == nil || len(empty) != 0 {
+		t.Errorf("no links: got %#v, %v; want empty non-nil slice", empty, err)
+	}
+
+	if err := deleteURLByCodeForUser(c, first.ShortURL, other.id); !errors.Is(err, ErrNotFound) {
+		t.Errorf("other user's delete: got %v, want ErrNotFound", err)
+	}
+	if err := deleteURLByCodeForUser(c, first.ShortURL, owner.id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := getURLByCode(c, first.ShortURL); !errors.Is(err, ErrNotFound) {
+		t.Errorf("after delete: got %v, want ErrNotFound", err)
+	}
+}
