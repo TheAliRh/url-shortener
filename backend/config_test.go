@@ -37,3 +37,35 @@ func TestServerAddress(t *testing.T) {
 		})
 	}
 }
+
+func TestServerAddressFromEnv(t *testing.T) {
+	tests := []struct {
+		name    string
+		host    string
+		port    string
+		want    string
+		wantErr bool
+	}{
+		{name: "reads HOST and PORT", host: "127.0.0.1", port: "9090", want: "127.0.0.1:9090"},
+		{name: "IPv6", host: "::1", port: "9090", want: "[::1]:9090"},
+		{name: "no HOST means all interfaces", port: "9090", want: ":9090"},
+		{name: "missing PORT", host: "localhost", wantErr: true},
+		{name: "invalid PORT", host: "localhost", port: "abc", wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// An empty value is treated the same as an unset one.
+			t.Setenv("HOST", tt.host)
+			t.Setenv("PORT", tt.port)
+
+			got, err := serverAddressFromEnv()
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("serverAddressFromEnv() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if got != tt.want {
+				t.Errorf("serverAddressFromEnv() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
