@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"log"
 	"net/http"
@@ -8,9 +9,9 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func redirectURL(shortURL string) (string, error) {
+func redirectURL(ctx context.Context, shortURL string) (string, error) {
 
-	url, err := findURL(shortURL)
+	url, err := findURL(ctx, shortURL)
 	if err != nil {
 		return "", err
 	}
@@ -25,7 +26,7 @@ func redirectHandler(c *gin.Context) {
 		return
 	}
 
-	originalURL, err := redirectURL(code)
+	originalURL, err := redirectURL(c.Request.Context(), code)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "Short URL not found"})
