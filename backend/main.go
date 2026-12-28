@@ -16,10 +16,11 @@ import (
 )
 
 func main() {
-	// Load environment variables from .env file
+	// Load environment variables from .env if available.
+	// Deployment platforms may provide environment variables directly.
 	err := godotenv.Load()
-	if err != nil {
-		log.Fatalf("[FATAL] No .env file: %v", err)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Fatalf("[FATAL] loading .env: %v", err)
 	}
 	port := os.Getenv("Port")
 	host := os.Getenv("Host")
