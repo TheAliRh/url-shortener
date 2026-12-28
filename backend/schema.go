@@ -4,8 +4,7 @@ import (
 	"time"
 )
 
-// URL maps to the urls table. Field order must match the column order used by
-// urlColumns in database-manager.go, and UserID must stay last.
+// URL maps to the urls table. scanURL in database-manager.go reads its columns.
 type URL struct {
 	ID        int       `db:"id" json:"id"`
 	ShortURL  string    `db:"short_url" json:"short_url"`
