@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -28,6 +29,21 @@ func initBaseURL() error {
 	baseURL = raw
 	baseHost = normalizeHost(u)
 	return nil
+}
+
+// serverAddress validates port and builds the address the server listens on.
+// An empty host means all interfaces. IPv6 hosts are given without brackets.
+func serverAddress(host, port string) (string, error) {
+	if port == "" {
+		return "", fmt.Errorf("missing required environment variable Port")
+	}
+
+	n, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || n == 0 {
+		return "", fmt.Errorf("invalid Port %q: must be an integer from 1 to 65535", port)
+	}
+
+	return net.JoinHostPort(host, port), nil
 }
 
 // normalizeHost lowercases the host, strips a trailing dot and makes the port
