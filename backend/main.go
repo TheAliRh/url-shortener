@@ -22,8 +22,11 @@ func main() {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		log.Fatalf("[FATAL] loading .env: %v", err)
 	}
-	port := os.Getenv("Port")
-	host := os.Getenv("Host")
+
+	addr, err := serverAddress(os.Getenv("Host"), os.Getenv("Port"))
+	if err != nil {
+		log.Fatalf("[FATAL] config: %v", err)
+	}
 
 	if err := initBaseURL(); err != nil {
 		log.Fatalf("[FATAL] config: %v", err)
@@ -57,9 +60,7 @@ func main() {
 
 	router := newRouter(gin.Logger())
 
-	log.Printf("Starting server on port %v...\n", port)
-
-	addr := host + ":" + port
+	log.Printf("Starting server on %s...", addr)
 
 	srv := &http.Server{
 		Addr:              addr,
