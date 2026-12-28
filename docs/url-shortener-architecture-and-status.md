@@ -1,50 +1,46 @@
 # URL Shortener — Architecture, Data Model, and Project Status
 
-> **Document status:** Repository snapshot reviewed on 2026-12-27  
+> **Document status:** Reviewed against the repository on 2026-12-29  
 > **Repository:** [TheAliRh/url-shortener](https://github.com/TheAliRh/url-shortener)  
-> **Reviewed branch:** `main`  
-> **Reviewed commit:** `b7c7c55ac0ae79fc1bfb56e4781c6335aaaffd84`  
+> **Branch:** `main`  
+> **Reviewed commit:** [`24edb6ac5743dc2d05758f68a389c5344038798e`](https://github.com/TheAliRh/url-shortener/commit/24edb6ac5743dc2d05758f68a389c5344038798e)  
+> **Latest verified CI run:** [Run 52383055087](https://github.com/TheAliRh/url-shortener/actions/runs/52383055087)  
 > **Project classification:** Full-stack URL-shortening application / portfolio project  
-> **Current maturity:** Working MVP foundation; not production-ready
+> **Current maturity:** Functional MVP foundation; not production-ready
 
-This document describes the implementation visible in the repository at the reviewed commit. It distinguishes implemented behavior from planned product capabilities and identifies the engineering work required before production deployment.
+This document describes the implementation at the reviewed commit. It separates implemented behavior from known limitations and future work. If the code changes, update this document from the source rather than treating it as a specification.
 
 ---
 
-## 1. Project purpose
+## 1. Project purpose and scope
 
-The project provides a web application and HTTP API for creating, managing, and redirecting short URLs.
+The application lets registered users create and manage short links. Visitors can open a short link without signing in and are redirected to its destination.
 
-A registered user can:
+### Implemented user capabilities
 
-- Create an account and authenticate.
-- Create short links from valid HTTP or HTTPS destinations.
-- List their own links with pagination.
-- Retrieve and delete links they own.
-- Redirect visitors from a short code to its original destination.
+- Create an account with an email address and password.
+- Sign in and receive a bearer session token.
+- Sign out and invalidate the current session.
+- Create short links for validated HTTP and HTTPS destinations.
+- List the authenticated user's links with pagination.
+- Retrieve or delete a link only when the authenticated user owns it.
+- Redirect visitors from a public short code to its destination.
 
-The backend also includes URL-safety checks, request rate limiting, password hashing, session handling, and Redis-backed caching.
+### Implemented supporting capabilities
 
-### Product goal
+- PostgreSQL persistence for users, sessions, and URLs.
+- Redis caching for public URL lookups.
+- Redis-backed request rate limiting and Safe Browsing verdict caching.
+- Local blocked-domain checks and optional Google Safe Browsing integration.
+- Request-body limits, security headers, and bounded HTTP server timeouts.
+- Backend integration tests using PostgreSQL and Redis.
+- Frontend tests, linting, and production build checks in CI.
 
-The immediate goal is to deliver a reliable, secure, maintainable URL-shortening MVP with a clean full-stack implementation.
+### Explicitly outside the current scope
 
-The broader engineering goal is to use this project to demonstrate practical backend engineering skills:
+The repository description mentions analytics, but the reviewed implementation does not provide click-event collection, an analytics API, or an analytics dashboard. These are future product features, not completed functionality.
 
-1. HTTP API design and request lifecycle management.
-2. Relational data modeling and SQL persistence.
-3. Caching and cache invalidation.
-4. Authentication, authorization, and security controls.
-5. Integration testing against real infrastructure.
-6. Frontend-to-backend integration.
-7. CI automation and maintainable project structure.
-8. Operational readiness and production deployment.
-
-The project should remain a straightforward application with a modular Go backend. Microservices, Kubernetes, Kafka, and other infrastructure should not be introduced unless a demonstrated requirement justifies them.
-
-### Scope clarification
-
-The repository description mentions analytics, but the reviewed implementation does not contain a click-event data model, event collection pipeline, or analytics API/dashboard. Click analytics should therefore be treated as a future feature, not an existing capability.
+The application is intentionally a modular monolith. Microservices, Kubernetes, Kafka, and other distributed infrastructure are not current requirements.
 
 ---
 
@@ -53,24 +49,24 @@ The repository description mentions analytics, but the reviewed implementation d
 | Layer | Technology | Responsibility |
 |---|---|---|
 | Backend language | Go 1.26.0 | Application logic and HTTP server |
-| HTTP framework | Gin | Routing, middleware, request binding, responses |
-| Database | PostgreSQL | Persistent users, URLs, API-key records, and sessions |
-| PostgreSQL driver | pgx v5 | Database connectivity and queries |
-| Cache | Redis 7-compatible | URL lookup cache and rate-limit state |
-| Redis client | go-redis v9 | Cache and rate-limit operations |
-| Frontend | React 19 | User interface |
+| HTTP framework | Gin | Routing, middleware, request binding, and responses |
+| Relational database | PostgreSQL | Persistent users, sessions, API-key records, and URLs |
+| PostgreSQL driver | pgx v5 | Connection pool and SQL operations |
+| Cache / supporting store | Redis 7-compatible | URL cache, rate-limit state, Safe Browsing verdict cache |
+| Redis client | go-redis v9 | Redis operations |
+| Frontend | React 19 | Browser interface |
 | Frontend tooling | Vite 8 | Development server and production build |
-| Frontend tests | Vitest + Testing Library | UI behavior tests |
-| Backend tests | Go testing package | Unit and integration tests |
-| CI | GitHub Actions | Backend and frontend quality gates |
+| Frontend quality | ESLint, Vitest, Testing Library | Static checks and UI tests |
+| Backend quality | Go testing, `go vet`, race detector | Unit and integration checks |
+| CI | GitHub Actions | Automated backend and frontend checks |
 
-The backend is a single Go module located in `backend/`. The frontend is a separate npm project in `frontend/`.
+The backend is a Go module in `backend/`. The frontend is a separate npm project in `frontend/`.
 
 ---
 
-## 3. Repository structure
+## 3. Repository layout
 
-The following is a logical summary of the current repository structure. It omits dependency files and individual test helper files where they do not change the architectural picture.
+The following is a logical view of the important source files. It omits generated files and individual test helpers where they do not change the architecture.
 
 ```text
 url-shortener/
@@ -82,7 +78,6 @@ url-shortener/
 │   ├── main.go
 │   ├── config.go
 │   ├── schema.go
-│   ├── model.go
 │   ├── errors.go
 │   ├── http-errors.go
 │   │
@@ -109,13 +104,7 @@ url-shortener/
 │   │   ├── 002_users_api_keys_ownership.sql
 │   │   └── 003_passwords_sessions.sql
 │   │
-│   ├── integration_test.go
-│   ├── middleware_test.go
-│   ├── password_test.go
-│   ├── urlsafety_test.go
-│   ├── utilities_test.go
-│   ├── testhelpers_test.go
-│   │
+│   ├── *_test.go
 │   ├── Makefile
 │   ├── go.mod
 │   ├── go.sum
@@ -125,44 +114,38 @@ url-shortener/
 │
 ├── frontend/
 │   ├── src/
-│   │   ├── App.jsx
-│   │   ├── App.test.jsx
-│   │   ├── main.jsx
-│   │   ├── App.css
-│   │   ├── index.css
-│   │   └── test-setup.js
 │   ├── package.json
 │   ├── package-lock.json
 │   ├── vite.config.js
 │   └── .env.example
 │
+├── docs/
+│   └── url-shortener-architecture-and-status.md
+│
 ├── .gitignore
 └── README.md
 ```
 
-### Backend module responsibilities
+### Main backend responsibilities
 
 | File / area | Responsibility |
 |---|---|
-| `main.go` | Loads configuration, initializes dependencies, builds the Gin router, and manages HTTP server lifecycle |
-| `config.go` | Base URL and application configuration |
+| `main.go` | Loads optional `.env`, validates server and base-URL configuration, initializes dependencies, creates the router, and manages graceful shutdown |
+| `config.go` | Validates the server listen address and public base URL |
 | `auth.go` | Bearer-token authentication and API-key lookup |
-| `auth-handlers.go` | Signup, login, logout, session creation, and related authentication handlers |
+| `auth-handlers.go` | Signup, login, logout, session creation, and session lookup |
 | `password.go` | Argon2id password hashing and verification |
-| `url-management.go` | URL validation orchestration, code generation, persistence, ownership checks, and cache invalidation |
-| `redirect.go` | Public short-code lookup and HTTP redirect response |
-| `urlsafety.go` | URL blocklist, IDNA hostname normalization, and Google Safe Browsing integration |
+| `url-management.go` | URL creation orchestration, code generation, ownership-aware reads/deletes, and cache coordination |
+| `redirect.go` | Public short-code lookup and redirect response |
+| `urlsafety.go` | Destination validation support, local blocklist, IDNA normalization, and Google Safe Browsing integration |
 | `database-connection.go` | PostgreSQL pool initialization and shutdown |
-| `database-manager.go` | Shared database query helpers |
-| `cache-connection.go` | Redis client initialization and shutdown |
-| `cache-manager.go` | URL serialization, cache reads/writes/deletes, and TTL |
+| `database-manager.go` | Typed URL SQL operations and row scanning |
+| `cache-connection.go` | Redis client configuration, connectivity check, and shutdown |
+| `cache-manager.go` | URL cache serialization, reads/writes/deletes, and TTL |
 | `rate-limit.go` | Redis-backed GCRA rate limiting |
-| `bodylimit.go` | Request-body size limits |
-| `securityheaders.go` | HTTP security headers |
-| `schema.go` | URL data structure |
-| `migrations/` | SQL schema changes, applied in filename order by the integration-test setup |
+| `migrations/` | SQL schema changes applied manually in order |
 
-The backend currently uses Go's `package main` across its files. This is a compact monolithic application, not a collection of independently deployable services.
+The backend uses `package main` across its Go files. It is one deployable application, not a set of independently deployable services.
 
 ---
 
@@ -170,134 +153,139 @@ The backend currently uses Go's `package main` across its files. This is a compa
 
 ```mermaid
 flowchart TD
-    Browser[React + Vite frontend]
-    API[Go application / Gin HTTP server]
-    Auth[Authentication and authorization]
+    Browser[React frontend]
+    API[Go application / Gin]
+    Auth[Authentication]
     URL[URL management]
-    Safety[URL safety checks]
-    Redirect[Redirect handler]
+    Safety[URL safety]
+    Redirect[Public redirect]
     DB[(PostgreSQL)]
     Redis[(Redis)]
-    SB[Google Safe Browsing API]
-    Blocklist[Local domain blocklist]
+    SB[Google Safe Browsing]
+    Blocklist[Local blocklist]
 
     Browser -->|HTTP / JSON + Bearer token| API
     API --> Auth
     API --> URL
     API --> Redirect
-    URL --> Safety
-    Safety --> Blocklist
-    Safety -->|Optional remote lookup| SB
     Auth --> DB
-    Auth --> Redis
+    URL --> Safety
     URL --> DB
     URL --> Redis
+    Safety --> Blocklist
+    Safety -->|Optional lookup| SB
     Redirect --> Redis
     Redirect --> DB
     Redirect --> Blocklist
+    Auth --> Redis
 ```
 
-### Architectural style
+### Architectural decisions
 
-The current system is a **single-process Go monolith** with a separate browser frontend and two external infrastructure dependencies.
+- **Go monolith:** HTTP handlers and application logic run in one backend process.
+- **PostgreSQL is the source of truth:** Redis is not authoritative storage.
+- **Redis is an optimization and supporting dependency:** it stores redirect cache entries and rate-limit / Safe Browsing state.
+- **Frontend/backend separation:** React communicates with Gin over HTTP using JSON.
+- **Explicit data-access functions:** URL persistence uses typed functions and explicit SQL rather than reflection-driven query construction.
 
-- Gin handles HTTP routing and middleware.
-- Application functions implement authentication, URL management, safety checks, and redirects.
-- PostgreSQL is the source of truth.
-- Redis is used for cache acceleration and rate-limit state.
-- The React frontend communicates with the backend through JSON HTTP endpoints.
-
-This is an appropriate level of complexity for the current product. Splitting it into microservices would add operational and consistency costs without solving a demonstrated problem.
+This architecture is appropriate for the current MVP. Splitting it into services would add complexity without a demonstrated scaling or ownership requirement.
 
 ---
 
-## 5. Main request and data flows
+## 5. Request and data flows
 
-### 5.1 Account signup and login
+### 5.1 Signup and login
 
-1. The frontend sends credentials to the authentication API.
-2. The backend validates the request and normalizes the email.
-3. Passwords are hashed with Argon2id.
-4. User records are stored in PostgreSQL.
-5. The backend generates a random session token.
-6. Only a hash of the session token is stored in the database.
-7. The plaintext token is returned to the frontend and sent as a Bearer token on subsequent API requests.
+1. The browser sends email and password to the authentication API.
+2. The backend validates the request and normalizes the email to lowercase.
+3. Passwords are hashed with Argon2id. Concurrent hashing is bounded to limit memory pressure.
+4. The user record is stored in PostgreSQL.
+5. The backend generates a random session token with the `st_` prefix.
+6. Only the token hash is stored in the `sessions` table.
+7. The plaintext token is returned once to the client and used as a bearer token for authenticated requests.
+8. Sessions expire after seven days. Authentication checks the expiry timestamp in PostgreSQL.
 
-The frontend currently persists the returned session object in `localStorage`.
+Login failures use a generic response for unknown accounts and incorrect passwords. A dummy password hash is verified for unknown accounts to reduce account-enumeration timing differences.
 
 ### 5.2 Creating a short URL
 
-1. An authenticated client sends a destination URL to the API.
-2. Middleware enforces request limits and authenticates the caller.
-3. The backend validates the URL and restricts it to HTTP/HTTPS.
+1. The authenticated client sends `long_url` to `POST /api/url/shorten`.
+2. Middleware applies request limits and authenticates the bearer token.
+3. The backend validates the destination URL and permits HTTP or HTTPS schemes.
 4. URL-safety checks run:
-   - Local blocklist checks.
+   - Local blocklist check.
    - Hostname normalization using IDNA.
    - Optional Google Safe Browsing lookup.
 5. The backend generates a random seven-character code.
-6. The URL record is inserted into PostgreSQL with its owner ID.
-7. The generated short link is returned to the client.
-
-The code generator retries on a unique-code collision, up to five attempts.
+6. A typed PostgreSQL insert stores the code, destination, timestamps, and owner ID.
+7. A unique-code collision causes a retry, up to five attempts.
+8. The full short URL is returned using the configured `BaseURL`.
 
 ### 5.3 Redirecting a visitor
 
 1. A visitor requests `/<code>`.
-2. The redirect handler validates the code format before querying storage.
-3. The backend checks Redis first.
-4. On a cache miss, it loads the URL from PostgreSQL and fills the cache.
-5. The destination is checked against the current local blocklist.
-6. If allowed, the backend returns an HTTP `302 Found` redirect.
-7. If blocked, it returns a disabled-link page with `410 Gone`.
+2. The handler validates the code format before storage lookup.
+3. The backend checks Redis.
+4. On a cache miss or cache read failure, it queries PostgreSQL.
+5. A successful database result is written to Redis for subsequent requests.
+6. The destination is checked against the current in-memory local blocklist.
+7. If the destination is allowed, the server returns `302 Found`.
+8. If the destination is blocked, the server returns a disabled-link page with `410 Gone`.
 
-The redirect path is public and does not require user authentication.
+The redirect endpoint is public and does not require authentication.
 
-### 5.4 Listing and deleting links
+### 5.4 Listing, retrieving, and deleting links
 
-- Listing requires authentication and filters records by the authenticated user's ID.
-- Pagination uses `limit` and `offset`.
-- Deletion includes both the short code and owner ID in the database condition.
-- After a successful deletion, the corresponding Redis cache entry is invalidated.
-- A link owned by another user is treated as not found, avoiding disclosure of its existence.
+- Listing is filtered by the authenticated user's ID and ordered newest first.
+- Pagination accepts `limit` and `offset`; defaults are 50 and 0, with a maximum limit of 100.
+- Retrieving a link includes both its short code and owner ID in the SQL condition.
+- Deleting a link also includes both its short code and owner ID in the SQL condition.
+- A link belonging to another user is reported as not found, avoiding disclosure of its existence.
+- Successful deletion triggers Redis cache invalidation. Cache invalidation failures are logged but do not currently fail the delete response.
 
 ---
 
-## 6. HTTP API surface
+## 6. HTTP API
 
-The following routes are registered in `backend/main.go` at the reviewed commit.
+The following routes are registered by `newRouter()` in `backend/main.go`.
 
 | Method | Path | Authentication | Purpose |
 |---|---|---|---|
-| `GET` | `/health` | No | Basic health response |
-| `GET` | `/:code` | No | Redirect to the destination URL |
-| `POST` | `/api/auth/signup` | No | Create an account |
-| `POST` | `/api/auth/login` | No | Authenticate and create a session |
-| `POST` | `/api/auth/logout` | Yes | End the current session |
+| `GET` | `/health` | No | Basic process health response |
+| `GET` | `/:code` | No | Public short-link redirect |
+| `GET` | `/favicon.ico` | No | Returns `204 No Content` |
+| `POST` | `/api/auth/signup` | No | Create account and session |
+| `POST` | `/api/auth/login` | No | Authenticate and create session |
+| `POST` | `/api/auth/logout` | Yes | Invalidate the current session |
 | `POST` | `/api/url/shorten` | Yes | Create a short URL |
 | `GET` | `/api/url/` | Yes | List the caller's URLs |
-| `GET` | `/api/url/shortened/:shortURL` | Yes | Retrieve one of the caller's URLs |
-| `DELETE` | `/api/url/shortened/:shortURL` | Yes | Delete one of the caller's URLs |
+| `GET` | `/api/url/shortened/:shortURL` | Yes | Retrieve a URL owned by the caller |
+| `DELETE` | `/api/url/shortened/:shortURL` | Yes | Delete a URL owned by the caller |
 
-All authenticated routes use the `Authorization: Bearer <token>` header.
+Authenticated endpoints accept:
 
-**Important implementation distinction:** the database contains an `api_keys` table and the backend has API-key authentication lookup code. However, the reviewed router does not register API-key creation, listing, or revocation endpoints. Do not describe API-key self-service management as a completed user-facing feature.
+```http
+Authorization: Bearer <session-token-or-api-key>
+```
+
+The API-key authentication lookup exists in the backend, and the schema contains an `api_keys` table. However, the reviewed router does not expose API-key creation, listing, or revocation endpoints. Do not describe API-key self-service management as an implemented UI/API feature.
 
 ---
 
 ## 7. Data model and persistence
 
-PostgreSQL is the authoritative store. The three SQL migrations define the current schema.
+PostgreSQL is authoritative. The schema is defined by three SQL migration files.
 
 ### 7.1 `users`
 
 | Column | Meaning |
 |---|---|
 | `id` | Primary key |
-| `email` | Unique account email |
+| `email` | Account email; unique, including case-insensitive uniqueness |
 | `password_hash` | Nullable Argon2id password hash |
-| `created_at` | Account creation time |
+| `created_at` | Account creation timestamp |
 
-The email is unique, and a case-insensitive unique index is also created.
+Passwords are nullable to support legacy users created before password-based signup.
 
 ### 7.2 `urls`
 
@@ -305,12 +293,12 @@ The email is unique, and a case-insensitive unique index is also created.
 |---|---|
 | `id` | Primary key |
 | `short_url` | Unique short code |
-| `long_url` | Original destination URL |
+| `long_url` | Original destination |
 | `created_at` | Creation timestamp |
 | `updated_at` | Last update timestamp |
 | `user_id` | Owner; references `users.id` |
 
-The `user_id` index supports listing a user's URLs in descending ID order.
+The `(user_id, id DESC)` index supports listing a user's newest URLs.
 
 ### 7.3 `sessions`
 
@@ -318,11 +306,11 @@ The `user_id` index supports listing a user's URLs in descending ID order.
 |---|---|
 | `id` | Primary key |
 | `user_id` | Session owner |
-| `token_hash` | Unique hash of the session token |
-| `created_at` | Session creation time |
-| `expires_at` | Session expiry time |
+| `token_hash` | Unique hash of the bearer token |
+| `created_at` | Session creation timestamp |
+| `expires_at` | Session expiration timestamp |
 
-The schema indexes sessions by user and expiration time.
+Session tokens are random values. The plaintext token is not persisted.
 
 ### 7.4 `api_keys`
 
@@ -333,274 +321,304 @@ The schema indexes sessions by user and expiration time.
 | `key_hash` | Unique SHA-256 hash of the API key |
 | `prefix` | Display prefix |
 | `name` | Optional key name |
-| `created_at` | Creation time |
+| `created_at` | Creation timestamp |
 | `last_used_at` | Last observed use |
 | `revoked_at` | Revocation timestamp |
 
-The plaintext API key is not stored in PostgreSQL.
+The backend can authenticate an API key by its hash and updates `last_used_at` during lookup. The current HTTP router does not provide key-management endpoints.
 
-### 7.5 Redis data
+### 7.5 Redis keys and values
 
-Redis is currently used for at least two distinct purposes:
+Redis has multiple responsibilities:
 
-1. **URL cache:** short code → serialized URL record, with a configurable TTL and jitter.
-2. **Rate-limit state:** GCRA state keys for IP-based and user-based limits, plus authentication-related counters.
+1. **URL cache:** short code → serialized URL record, with a configurable TTL and ±10% jitter.
+2. **GCRA rate-limit state:** per-IP and per-user keys for API, creation, and redirect limits.
+3. **Authentication counters:** signup/login abuse counters.
+4. **Safe Browsing verdict cache:** cached verdicts keyed by a hash of the checked URL.
 
-Redis is not the system of record. A cache miss falls back to PostgreSQL.
+Redis is not the system of record. Redirect lookups can fall back to PostgreSQL when the cache misses or errors.
 
-### 7.6 Migration history
+### 7.6 Migrations
 
 | Migration | Change |
 |---|---|
 | `001_create_urls.sql` | Creates the original `urls` table |
-| `002_users_api_keys_ownership.sql` | Adds users and API keys, then assigns existing URLs to a legacy user |
+| `002_users_api_keys_ownership.sql` | Creates users and API keys, assigns legacy URLs to a legacy user, and adds URL ownership |
 | `003_passwords_sessions.sql` | Adds password hashes, case-insensitive email uniqueness, and sessions |
 
-Integration tests apply these migrations in sorted filename order. A dedicated migration runner for normal application deployments is not currently evident in the reviewed repository.
+The README instructs operators to apply these SQL files manually and in order. A dedicated migration runner for normal application startup/deployment is not implemented in the reviewed code.
 
 ---
 
-## 8. Security and reliability controls already implemented
+## 8. Configuration
 
-The following controls are visible in the current code:
+Backend configuration is read from environment variables. `godotenv.Load()` loads a local `.env` file when present. A missing `.env` file is allowed; deployment environments can inject variables directly. Other `.env` loading errors are fatal.
+
+Variable names are case-sensitive on common deployment environments. Preserve the exact names shown below.
+
+| Variable | Required? | Purpose |
+|---|---:|---|
+| `PORT` | Yes | HTTP listen port; integer from 1 to 65535 |
+| `HOST` | No | Listen host; empty means all interfaces |
+| `BaseURL` | Yes | Public URL base used to construct short links |
+| `DBHost` | Yes | PostgreSQL host |
+| `DBPort` | Yes | PostgreSQL port |
+| `DBUser` | Yes | PostgreSQL user |
+| `DBPassword` | Yes | PostgreSQL password |
+| `DBName` | Yes | PostgreSQL database |
+| `DBSSLMode` | Yes / driver-configured | PostgreSQL SSL mode |
+| `CacheHost` | Yes | Redis host |
+| `CachePort` | Yes | Redis port |
+| `CachePassword` | No | Redis password |
+| `CacheDB` | No | Redis database index; defaults to `0` |
+| `CacheTLS` | No | Set to `true` to enable Redis TLS (minimum TLS 1.2) |
+| `CacheTTL` | No | URL cache lifetime; defaults to 24 hours, minimum 1 minute |
+| `BlocklistFile` | No | Path to local blocked-domain list |
+| `SafeBrowsingAPIKey` | No | Optional Google Safe Browsing API key |
+| `SafeBrowsingFailClosed` | No | If `true`, fail URL creation when Safe Browsing is unavailable |
+| `Debug` | Present in example | No behavior was established from the reviewed configuration path |
+
+The authoritative examples are `backend/.env.example` and `frontend/.env.example`.
+
+### Frontend environment
+
+| Variable | Purpose |
+|---|---|
+| `VITE_SHORT_BASE` | Base URL used to display generated short links |
+| `VITE_API_URL` | Optional API origin override when the API is on a different origin |
+
+Only variables prefixed with `VITE_` are exposed to Vite frontend code.
+
+---
+
+## 9. Security and reliability controls
+
+The following controls are implemented in the reviewed source:
 
 - Argon2id password hashing with random salts.
-- A concurrency limit around password hashing to reduce memory-exhaustion risk.
-- Random session tokens; only token hashes are persisted.
+- Bounded concurrent password hashing.
+- Random session tokens; only token hashes are stored.
 - API-key hashes rather than plaintext key storage.
-- User ownership checks for URL retrieval, listing, and deletion.
-- HTTP/HTTPS-only URL validation.
-- IDNA hostname normalization for blocklist comparisons.
+- Session expiry checks during authentication.
+- Generic login failure responses for unknown email and incorrect password.
+- Ownership checks in URL retrieval, listing, and deletion queries.
+- Parameterized SQL statements in the typed URL data-access functions.
+- HTTP/HTTPS destination validation.
+- IDNA hostname normalization for blocklist matching.
 - Local domain blocklist with subdomain matching.
 - Blocklist reload on `SIGHUP`.
 - Optional Google Safe Browsing checks.
-- Redirect-time blocklist enforcement for previously created URLs.
+- Redirect-time blocklist enforcement for existing links.
 - Redis-backed GCRA rate limiting.
-- Request-body limits.
-- Security headers and no-store behavior on API responses.
-- Explicit HTTP server timeouts.
+- Request-body size limits.
+- Security headers and `no-store` behavior on API responses.
+- Explicit HTTP server read/write/idle timeouts and maximum header size.
 - Graceful shutdown on interrupt and `SIGTERM`.
 - PostgreSQL connection pooling and startup connectivity checks.
-- Redis startup connectivity checks.
+- Redis startup connectivity check.
 - Backend integration tests against real PostgreSQL and Redis services in CI.
 
-These are meaningful engineering features. They do not, by themselves, establish that the application is production-secure. Deployment configuration, secrets, monitoring, abuse response, browser token storage, and operational recovery still require work.
+These controls are a meaningful baseline, not proof of production security. Deployment hardening, operational monitoring, abuse response, and cache-failure behavior still need deliberate review.
 
 ---
 
-## 9. Testing and CI status
+## 10. Testing and CI
 
-### Latest observed GitHub Actions run
+### Latest verified run
 
-- **Run:** [CI run 52133090586](https://github.com/TheAliRh/url-shortener/actions/runs/52133090586)
-- **Commit:** `b7c7c55ac0ae79fc1bfb56e4781c6335aaaffd84`
+- **Workflow:** CI
+- **Run:** [52383055087](https://github.com/TheAliRh/url-shortener/actions/runs/52383055087)
+- **Commit:** `24edb6ac5743dc2d05758f68a389c5344038798e`
 - **Result:** Success
 - **Backend job:** Success
 - **Frontend job:** Success
 
 ### Backend checks
 
-The backend CI job:
+The backend CI job starts PostgreSQL 16 and Redis 7 service containers, then runs from `backend/`:
 
-1. Starts PostgreSQL 16 and Redis 7 service containers.
-2. Sets up the Go version from `backend/go.mod`.
-3. Runs `go vet -tags integration ./...`.
-4. Runs integration-tagged tests with the race detector and coverage:
-   `go test -race -count=1 -tags integration -coverprofile=coverage.out ./...`
-5. Prints the total statement coverage.
+```bash
+go vet -tags integration ./...
+go test -race -count=1 -tags integration -coverprofile=coverage.out ./...
+go tool cover -func=coverage.out | tail -1
+```
 
-**Observed backend statement coverage: 73.9%.**
-
-This is the coverage reported by the latest inspected CI run. It is not a measure of overall product completeness or security.
+The integration-tagged tests exercise the application against PostgreSQL and Redis. The coverage command reports total statement coverage in the CI log; this document intentionally does not quote a percentage because the current verified run's job summary does not expose the log output value.
 
 ### Frontend checks
 
-The frontend CI job successfully runs:
+The frontend CI job runs from `frontend/`:
 
-- `npm ci`
-- `npm run lint`
-- `npm test`
-- `npm run build`
+```bash
+npm ci
+npm run lint
+npm test
+npm run build
+```
 
-### CI caveats
+### CI interpretation
 
-The latest run is green, but its logs show a cache-restore warning because the Go dependency cache did not find `go.sum` at the repository root after the backend move. The job still downloaded dependencies and passed. Configure the Go cache dependency path as `backend/go.sum` to remove this avoidable warning.
+A green CI run means the configured checks passed for that commit. It does not establish that deployment, security, backup/restore, monitoring, or all failure modes are production-ready.
 
-The logs also include a GitHub Actions warning about older Node.js runtimes used by `actions/checkout@v4` and `actions/setup-go@v5`. This did not fail the run, but the workflow actions should be reviewed and upgraded when compatible versions are available.
-
----
-
-## 10. Current engineering gaps and recommended priorities
-
-The priorities below distinguish blockers to a dependable MVP from later product improvements.
-
-### P0 — Resolve before calling the MVP production-ready
-
-1. **Make configuration work without a local `.env` file.**  
-   `main.go` currently exits if `godotenv.Load()` fails. Production environments commonly inject environment variables directly. Missing `.env` should not prevent startup when required variables are already present.
-
-2. **Use request contexts throughout database operations.**  
-   Several shared database helpers use `context.Background()` rather than the HTTP request context. Propagate `context.Context` through the data-access functions so canceled or timed-out requests can stop database work.
-
-3. **Replace reflection-based persistence helpers with explicit typed methods.**  
-   `database-manager.go` maps struct fields to SQL columns through reflection and positional scanning. The URL struct field order must match the selected column order. This creates fragile coupling and makes schema changes harder to review. Prefer explicit methods such as `CreateURL(ctx, ...)`, `GetURLByCode(ctx, ...)`, and `DeleteURL(ctx, ...)`, using parameterized SQL.
-
-4. **Correct Redis database configuration.**  
-   `cache-connection.go` currently sets Redis `DB: 0` directly. The example configuration includes `CacheDB`, but the connection code does not use it. Parse and validate the configured database index.
-
-5. **Review session lifecycle and cleanup.**  
-   Session expiry is represented in the schema and checked by the authentication flow, but expired-session cleanup and a complete account/session management lifecycle should be verified and implemented.
-
-6. **Establish a production deployment baseline.**  
-   Define deployment configuration, TLS termination, secret handling, database backups, health/readiness checks, structured logs, and a recovery procedure before public launch.
-
-### P1 — Important quality and security improvements
-
-1. Move from `localStorage` bearer-token persistence to a carefully designed secure cookie-based session model if the browser deployment model supports it. This requires HttpOnly, Secure, and SameSite settings plus an explicit CSRF strategy. Do not change token transport without updating frontend and backend behavior together.
-2. Ensure all SQL access paths remain parameterized. Avoid accepting arbitrary SQL condition strings in generic helpers; keep query construction in typed repository functions.
-3. Add tests for database failures, Redis failures, cancellation, session expiry, and concurrent URL creation/deletion.
-4. Review rate-limit fail-open behavior. The current middleware permits requests when Redis is unavailable. Decide whether this is acceptable for each endpoint and document the trade-off.
-5. Add observability: structured logs, request IDs, latency/error metrics, and alerts for database/cache failures.
-6. Fix the Go dependency-cache configuration in CI (`backend/go.sum`).
-7. Keep README setup instructions aligned with the new `backend/` directory.
-
-### P2 — Product and maintainability improvements
-
-1. Add API-key creation, listing, and revocation endpoints and a corresponding frontend flow, if API keys remain part of the intended product.
-2. Add URL expiration and custom aliases only after defining product requirements and database constraints.
-3. Add click analytics with a clear event model, retention policy, and aggregation strategy.
-4. Add database migration tooling and a documented upgrade/rollback process.
-5. Add Docker Compose for local development if it materially simplifies onboarding.
-6. Add pagination metadata and consistent API response/error conventions.
-7. Add account deletion and explicit data-retention behavior.
-
-### P3 — Optional expansion
-
-- Custom domains.
-- Team/workspace support.
-- Link tags and folders.
-- Exporting link data.
-- Advanced analytics and reporting.
-- Billing and usage limits.
-
-These are product expansion ideas, not requirements for completing the current MVP.
+The workflow uses `actions/checkout@v4`, `actions/setup-go@v5`, and `actions/setup-node@v4`. Review action versions periodically and keep the Go module/cache configuration aligned with the `backend/` module location.
 
 ---
 
-## 11. Recommended development sequence
+## 11. Current engineering status
 
-Keep the next steps narrow and measurable.
+### Completed engineering work
 
-### Phase 1 — Stabilize the current implementation
+The following items were previously identified as gaps and are now implemented:
 
-- Fix environment-only startup.
-- Fix Redis DB configuration.
-- Refactor database helpers to accept contexts and use explicit typed queries.
-- Re-run backend vet, unit tests, integration tests, race detector, and frontend CI.
-- Remove the Go dependency-cache warning.
+| Area | Current implementation |
+|---|---|
+| Optional local `.env` | Missing `.env` no longer prevents startup when environment variables are injected |
+| Server address | `HOST` and `PORT` are validated; empty host binds all interfaces; IPv6 is handled with `net.JoinHostPort` |
+| URL database context propagation | URL persistence functions accept `context.Context` and pass it to pgx operations |
+| URL persistence | Reflection-based URL persistence has been replaced with typed functions and explicit SQL/scan destinations |
+| Ownership enforcement | User-specific URL reads and deletes include owner ID in the SQL condition |
+| Redis database selection | `CacheDB` is parsed and passed to the Redis client; empty value defaults to database 0 |
+| CI Go module path | Go version is read from `backend/go.mod` |
 
-**Exit condition:** all checks pass, the app starts from environment variables without `.env`, and database/cache behavior is tested.
+These are completed in the reviewed code and should not remain listed as open blockers.
 
-### Phase 2 — Complete operational fundamentals
+### Known limitations and remaining engineering work
 
-- Add a reproducible local environment, preferably with Docker Compose.
-- Document migration application for both development and deployment.
-- Add structured logs and basic metrics.
-- Define backup and restore procedures.
-- Document required secrets and production environment variables.
+The items below are actual gaps or decisions still requiring work. They are not claims that the application is unusable.
 
-**Exit condition:** a new developer can run the application from a clean checkout, and an operator can deploy and recover it using documented steps.
+#### P0 — Required before a dependable public v1.0.0 deployment
 
-### Phase 3 — Complete the user-facing MVP
+1. **Define cache failure and consistency guarantees.**
+   - Cache reads currently fall back to PostgreSQL when Redis errors.
+   - Cache writes and deletes log errors rather than failing the main request.
+   - A failed cache invalidation after a successful delete can leave a stale redirect cached until TTL expiry.
+   - Add explicit tests for Redis outage, malformed cache values, and delete/invalidation failure. Decide whether the chosen behavior is acceptable and document it.
 
-- Decide whether API keys are part of the MVP; if yes, expose the lifecycle safely.
-- Review session storage and expiration behavior.
-- Improve frontend loading, error, empty, and expired-session states.
-- Add tests for important failure and ownership cases.
+2. **Propagate request contexts through Redis request-path operations.**
+   - URL database operations now receive request contexts.
+   - The current cache manager uses a package-level `context.Background()` for Redis operations.
+   - Consider passing request contexts to cache reads, writes, and deletes so cancellation and deadlines cover the full request path.
 
-**Exit condition:** users can reliably sign up, sign in, create, list, retrieve, delete, and redirect their own links.
+3. **Establish a production migration process.**
+   - Migrations are currently applied manually using the README commands.
+   - Choose and document a controlled migration workflow, including backup and rollback expectations. Do not casually run schema migrations concurrently from every application instance.
 
-### Phase 4 — Add differentiated product capabilities
+4. **Harden deployment and operations.**
+   - Define TLS termination and reverse-proxy behavior.
+   - Store secrets outside the repository and restrict database/Redis network access.
+   - Define PostgreSQL backup and restore procedures.
+   - Add structured application logs, request correlation, metrics, and alerting.
+   - Define deployment, restart, and recovery procedures.
 
-Only after the core MVP is stable, select one product capability based on actual user demand. Analytics is a natural candidate, but it should be designed as a real feature rather than added as an unstructured counter.
+5. **Improve health and readiness checks.**
+   - `/health` currently returns a basic `{"status":"ok"}` response.
+   - It does not establish that PostgreSQL, Redis, or other required dependencies are healthy.
+   - Define separate liveness/readiness semantics appropriate to the deployment platform.
 
----
+#### P1 — Important security and reliability improvements
 
-## 12. What the project is — and is not — today
+1. **Review browser token storage.** The API returns bearer tokens to the frontend. Evaluate the browser storage and threat model. If moving to HttpOnly cookies, implement a complete CSRF strategy and update frontend/backend behavior together.
+2. **Review rate-limit fail-open behavior.** The GCRA middleware allows requests when Redis is unavailable and logs the error. Authentication counters also have fail-open behavior. Decide which endpoints, if any, should fail closed.
+3. **Add failure-path and concurrency tests.** Prioritize database outages, Redis outages, session expiry, concurrent short-code collisions, concurrent deletes/redirects, and cache invalidation races.
+4. **Review session lifecycle.** Expired sessions are rejected during lookup, but a scheduled cleanup process and user-facing session management are not implemented.
+5. **Review URL abuse controls.** Define acceptable-use rules, reporting/takedown handling, and operational response for phishing or malicious destinations.
+6. **Review dependency and workflow maintenance.** Keep Go/npm dependencies and GitHub Actions versions updated through controlled changes.
 
-### Implemented
+#### P2 — Product features and non-blocking enhancements
 
-- Full-stack React + Go application.
-- PostgreSQL persistence and Redis caching.
-- Signup, login, logout, and bearer-token authentication.
-- User-owned URL creation, listing, retrieval, and deletion.
-- Public short-link redirects.
-- URL validation and safety checks.
-- Rate limiting and HTTP hardening.
-- Backend integration tests with PostgreSQL and Redis.
-- Frontend tests and production build.
-- Green CI on the reviewed commit.
+These should not displace core reliability work:
 
-### Partially implemented or requiring follow-through
+- Click analytics and an analytics dashboard.
+- API-key creation, listing, and revocation endpoints.
+- Custom aliases and custom domains.
+- Link expiration and optional password protection.
+- User profile and account-management features.
+- Administrative moderation tools.
+- More advanced frontend functionality.
 
-- API-key infrastructure exists, but user-facing key-management routes are not registered in the reviewed router.
-- Session expiry exists, but complete lifecycle and cleanup behavior need review.
-- Configuration examples exist, but startup currently requires `.env`.
-- Redis DB configuration exists in the example environment, but the client hardcodes database 0.
-- CI passes, but the dependency-cache path emits a warning.
-- The root README still contains pre-refactor backend paths and commands.
-
-### Not implemented in the reviewed code
-
-- Click analytics.
-- Custom domains.
-- Custom aliases.
-- Link expiration.
-- Billing/subscriptions.
-- Team or organization accounts.
-- A complete production deployment and operations setup.
-
----
-
-## 13. Overall project state and definition of done
-
-**Current state: working MVP foundation / advanced prototype.**
-
-The project has progressed beyond a basic URL-shortener tutorial. It contains a real full-stack application, relational ownership model, authentication, caching, rate limiting, URL safety, integration tests, and a functioning CI pipeline. The latest CI run passes both backend and frontend jobs, with 73.9% backend statement coverage.
-
-However, a green CI run is not the same as production readiness. Important engineering work remains around context propagation, typed database access, configuration behavior, session lifecycle, deployment operations, and browser token handling.
-
-### Definition of a dependable MVP
-
-The project can be considered a dependable MVP when:
-
-- A clean checkout can be configured and started using documented steps.
-- The backend does not require a local `.env` file when environment variables are supplied.
-- Database operations honor request cancellation and use explicit, parameterized queries.
-- Redis configuration is fully honored.
-- Signup, login, logout, ownership checks, URL creation, listing, deletion, and redirects are covered by automated tests.
-- Cache invalidation and failure behavior are tested.
-- CI consistently passes backend vet, backend unit/integration tests, race detection, frontend tests, lint, and build.
-- Secrets, TLS, migrations, backups, logs, health checks, and deployment procedures are documented.
-- The README and architecture documentation reflect the actual repository layout.
-
-### Longer-term goal
-
-The longer-term goal is to turn this into a professional-quality URL-shortening service that can be operated reliably and extended without unnecessary architectural complexity.
-
-The project should demonstrate that its author can design, implement, test, secure, and operate a complete backend-driven product—not merely connect a frontend to CRUD endpoints.
+Do not treat these as prerequisites for the current technical MVP unless the product requirements change.
 
 ---
 
-## 14. Review references
+## 12. Development sequence toward v1.0.0
 
-- Repository: https://github.com/TheAliRh/url-shortener
-- Latest reviewed commit: https://github.com/TheAliRh/url-shortener/commit/b7c7c55ac0ae79fc1bfb56e4781c6335aaaffd84
-- Latest inspected CI run: https://github.com/TheAliRh/url-shortener/actions/runs/52133090586
-- Backend entry point: `backend/main.go`
-- Backend module: `backend/go.mod`
-- CI workflow: `.github/workflows/ci.yml`
-- Database migrations: `backend/migrations/`
-- Frontend entry point: `frontend/src/App.jsx`
+The sequence below prioritizes correctness and operational reliability over feature count.
 
-> **Maintenance note:** Update this document when the API surface, schema, architecture, CI workflow, or project maturity changes. The commit hash and CI metrics above describe the reviewed snapshot, not a live status feed.
+1. **Cache correctness and failure behavior**
+   - Define cache consistency guarantees.
+   - Add tests for Redis failures and stale-cache scenarios.
+   - Fix any behavior that violates the chosen guarantee.
+
+2. **Request context coverage**
+   - Pass request contexts through cache operations as well as database operations.
+   - Test cancellation and timeout behavior across the complete request path.
+
+3. **Session and authentication review**
+   - Verify expiry, logout, token storage, brute-force controls, and API-key behavior.
+   - Add only the missing lifecycle functionality required by the MVP.
+
+4. **Migration and deployment baseline**
+   - Establish a repeatable migration procedure.
+   - Document production configuration, TLS, secrets, backups, and recovery.
+
+5. **Observability and health**
+   - Add readiness checks and operational signals.
+   - Ensure errors can be diagnosed without exposing secrets or sensitive data.
+
+6. **End-to-end acceptance**
+   - Verify signup → login → create → list → retrieve → redirect → delete.
+   - Verify ownership boundaries and expected behavior when dependencies fail.
+   - Run backend and frontend CI from a clean checkout.
+
+7. **Release preparation**
+   - Review README and configuration examples.
+   - Document known limitations.
+   - Tag `v1.0.0` only after the agreed acceptance criteria pass.
+
+---
+
+## 13. Current project assessment
+
+### What the project is now
+
+A working full-stack URL-shortening MVP foundation with:
+
+- User registration and bearer-token authentication.
+- Session-backed authentication and API-key lookup support.
+- User-owned short-link management.
+- Public redirects.
+- Typed PostgreSQL URL persistence.
+- Redis-backed caching and rate limiting.
+- URL safety checks.
+- A React frontend.
+- Backend integration tests and frontend CI checks.
+
+### What it is not yet
+
+- A production-operated public SaaS.
+- A URL analytics platform.
+- A complete API-key management product.
+- A fully observable, automated deployment with a defined backup/restore process.
+- A release that has completed all v1.0.0 acceptance work.
+
+### Release objective
+
+The immediate release target is **URL Shortener v1.0.0**: a dependable, documented MVP whose core user workflows work end to end, whose failure behavior is tested, whose frontend and backend integrate correctly, and whose deployment can be reproduced.
+
+The next engineering priority is cache correctness and failure behavior. New product features should wait until the core workflows and operational baseline are dependable.
+
+---
+
+## 14. Document maintenance
+
+Update this document when any of the following changes:
+
+- Repository structure or service boundaries.
+- HTTP routes or authentication behavior.
+- Database schema or migration strategy.
+- Configuration variables or defaults.
+- Cache semantics or failure behavior.
+- CI checks, latest verified commit, or release status.
+- v1.0.0 acceptance criteria.
+
+When recording CI status, link to the exact run and commit. Do not copy old coverage percentages or old CI results into a new review.
