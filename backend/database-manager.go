@@ -29,7 +29,7 @@ func isUniqueViolation(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == pgUniqueViolation
 }
 
-func addOneToDatabase(document any, tableName string) error { // Add one document to the database
+func addOneToDatabase(ctx context.Context, document any, tableName string) error { // Add one document to the database
 
 	value := reflect.ValueOf(document)
 	typ := reflect.TypeOf(document)
@@ -69,7 +69,7 @@ func addOneToDatabase(document any, tableName string) error { // Add one documen
 
 	query := "INSERT INTO " + quoteIdent(tableName) + " (" + strings.Join(columns, ", ") + ") VALUES (" + strings.Join(placeholders, ", ") + ")"
 
-	_, err := dbPool.Exec(context.Background(), query, values...)
+	_, err := dbPool.Exec(ctx, query, values...)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return fmt.Errorf("insert into %s: %w: %w", tableName, ErrDuplicate, err)
@@ -83,7 +83,7 @@ func addOneToDatabase(document any, tableName string) error { // Add one documen
 
 }
 
-func getOneFromDatabase(tableName, condition string, document any, args ...any) (*URL, error) {
+func getOneFromDatabase(ctx context.Context, tableName, condition string, document any, args ...any) (*URL, error) {
 
 	doc, ok := document.(*URL)
 	if !ok || doc == nil {
@@ -92,7 +92,7 @@ func getOneFromDatabase(tableName, condition string, document any, args ...any) 
 
 	query := "SELECT " + urlColumns + " FROM " + quoteIdent(tableName) + " WHERE " + condition + " LIMIT 1"
 
-	row := dbPool.QueryRow(context.Background(), query, args...)
+	row := dbPool.QueryRow(ctx, query, args...)
 
 	value := reflect.ValueOf(doc).Elem()
 	scanValues := make([]any, value.NumField())
@@ -112,11 +112,11 @@ func getOneFromDatabase(tableName, condition string, document any, args ...any) 
 	return doc, nil
 }
 
-func getManyFromDatabase(qry, tableName string, args ...any) (pgx.Rows, error) {
+func getManyFromDatabase(ctx context.Context, qry, tableName string, args ...any) (pgx.Rows, error) {
 
 	query := "SELECT " + urlColumns + " FROM " + quoteIdent(tableName) + " WHERE " + qry
 
-	response, err := dbPool.Query(context.Background(), query, args...)
+	response, err := dbPool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -136,11 +136,11 @@ func getAllFromDatabase(tableName string) (pgx.Rows, error) { // Get all of the 
 	return docs, nil
 }
 
-func deleteOneFromDatabase(condition string, tableName string, args ...any) (string, error) {
+func deleteOneFromDatabase(ctx context.Context, condition string, tableName string, args ...any) (string, error) {
 
 	query := "DELETE FROM " + quoteIdent(tableName) + " WHERE " + condition
 
-	tag, err := dbPool.Exec(context.Background(), query, args...)
+	tag, err := dbPool.Exec(ctx, query, args...)
 	if err != nil {
 		return "", fmt.Errorf("delete from %s: %w", tableName, err)
 	}
