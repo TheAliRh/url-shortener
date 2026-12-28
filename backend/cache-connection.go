@@ -16,6 +16,18 @@ import (
 
 var redisDB *redis.Client
 
+// parseCacheDB returns the Redis database index for raw. Empty means 0.
+func parseCacheDB(raw string) (int, error) {
+	if raw == "" {
+		return 0, nil
+	}
+	db, err := strconv.Atoi(raw)
+	if err != nil || db < 0 {
+		return 0, fmt.Errorf("invalid CacheDB %q: must be a non-negative integer", raw)
+	}
+	return db, nil
+}
+
 func initCache() error {
 
 	host := os.Getenv("CacheHost")
@@ -26,19 +38,9 @@ func initCache() error {
 
 	password := os.Getenv("CachePassword")
 
-	cacheDB := 0
-
-	if raw := os.Getenv("CacheDB"); raw != "" {
-		parsed, err := strconv.Atoi(raw)
-		if err != nil {
-			return fmt.Errorf("invalid CacheDB %q: must be a non-negative integer", raw)
-		}
-
-		if parsed < 0 {
-			return fmt.Errorf("invalid CacheDB %q: must be a non-negative integer", raw)
-		}
-
-		cacheDB = parsed
+	cacheDB, err := parseCacheDB(os.Getenv("CacheDB"))
+	if err != nil {
+		return err
 	}
 
 	options := redis.Options{
