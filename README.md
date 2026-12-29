@@ -60,7 +60,9 @@ All management endpoints require an `Authorization: Bearer <token>` header. Obta
 
 | Method | Endpoint | Description | Auth |
 |---|---|---|---|
-| `GET` | `/health` | Health check | No |
+| `GET` | `/health/live` | Liveness: the process is running. Use for restart checks | No |
+| `GET` | `/health/ready` | Readiness: PostgreSQL and Redis respond (200 or 503). Use for traffic routing | No |
+| `GET` | `/health` | Same as `/health/ready` | No |
 | `GET` | `/:code` | Redirect to the original URL | No |
 | `POST` | `/api/auth/signup` | Create an account | No |
 | `POST` | `/api/auth/login` | Sign in and create a session | No |
