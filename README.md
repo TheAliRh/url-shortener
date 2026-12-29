@@ -143,15 +143,18 @@ cp blocklist.example.txt blocklist.txt
 
 Edit `backend/.env` with your database credentials and Redis settings. Set `BaseURL` to the public base URL where short links will be served. For local development, the example is `http://localhost:8080`.
 
-Apply the migrations in order:
+Create or upgrade the database schema (only the `DB*` settings are needed):
 
 ```bash
-psql -h localhost -U your_db_user -d url_shortener -f migrations/001_create_urls.sql
-psql -h localhost -U your_db_user -d url_shortener -f migrations/002_users_api_keys_ownership.sql
-psql -h localhost -U your_db_user -d url_shortener -f migrations/003_passwords_sessions.sql
+go run . migrate          # apply pending migrations
+go run . migrate status   # list applied and pending migrations
 ```
 
-Use the actual database host, user, and database name from your configuration.
+The server never changes the schema on startup, so run this before starting a new version. With a built binary, use `./url-shortener migrate`.
+
+**Existing database set up with `psql`:** back it up, then run `migrate`. The first three migrations are safe to run again and record the current version.
+
+**Adding a migration:** create `backend/migrations/004_description.sql` starting with `-- +goose Up`, using the next number. Never edit or renumber a migration that has been applied. There are no down migrations: fix mistakes with a new migration, or restore a backup. Each file runs in one transaction; if it fails, it is rolled back and later files are not run.
 
 ### 3. Start the Backend
 
