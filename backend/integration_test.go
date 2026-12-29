@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -1313,4 +1314,92 @@ func TestIntegrationExpiredSessionIsRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantStatus(t, call(t, r, "GET", "/api/url/", nil, u.token, u.ip), http.StatusUnauthorized)
+}
+
+// usePostgres points the app at another address for the duration of a test.
+func usePostgres(t *testing.T, addr string) {
+	t.Helper()
+	pool, err := pgxpool.New(ctx, "postgres://secretuser:secretpass@"+addr+"/secretdb?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := dbPool
+	dbPool = pool
+	t.Cleanup(func() { dbPool = old; pool.Close() })
+}
+
+// silentServer accepts connections and never replies.
+func silentServer(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var conns []net.Conn
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			conns = append(conns, c)
+			mu.Unlock()
+		}
+	}()
+	t.Cleanup(func() {
+		_ = l.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range conns {
+			_ = c.Close()
+		}
+	})
+	return l.Addr().String()
+}
+
+func TestIntegrationHealth(t *testing.T) {
+	setupIntegration(t)
+	redisDown := func(t *testing.T) { useRedis(t, redis.Options{Addr: "127.0.0.1:1", MaxRetries: -1}) }
+	dbDown := func(t *testing.T) { usePostgres(t, "127.0.0.1:1") }
+
+	tests := []struct {
+		name   string
+		broken []func(*testing.T)
+		want   int
+	}{
+		{name: "healthy", want: http.StatusOK},
+		{name: "postgres unavailable", broken: []func(*testing.T){dbDown}, want: http.StatusServiceUnavailable},
+		{name: "redis unavailable", broken: []func(*testing.T){redisDown}, want: http.StatusServiceUnavailable},
+		{name: "both unavailable", broken: []func(*testing.T){dbDown, redisDown}, want: http.StatusServiceUnavailable},
+		{name: "postgres hangs", broken: []func(*testing.T){func(t *testing.T) { usePostgres(t, silentServer(t)) }}, want: http.StatusServiceUnavailable},
+		{name: "redis hangs", broken: []func(*testing.T){hungRedis}, want: http.StatusServiceUnavailable},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, broke := range tt.broken {
+				broke(t)
+			}
+			r := newRouter()
+
+			for path, want := range map[string]int{"/health/live": http.StatusOK, "/health/ready": tt.want, "/health": tt.want} {
+				start := time.Now()
+				w := call(t, r, "GET", path, nil, "", randomIP())
+				wantStatus(t, w, want)
+
+				wantBody := `{"status":"ok"}`
+				if want != http.StatusOK {
+					wantBody = `{"status":"unavailable"}` // nothing else, so no details leak
+				}
+				if got := w.Body.String(); got != wantBody {
+					t.Errorf("%s body = %s, want %s", path, got, wantBody)
+				}
+				if d := time.Since(start); d > healthCheckTimeout+time.Second {
+					t.Errorf("%s took %v", path, d)
+				}
+			}
+		})
+	}
 }
