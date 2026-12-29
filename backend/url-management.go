@@ -67,7 +67,7 @@ func deleteURL(ctx context.Context, shortURL string, userID int64) (string, erro
 	if err != nil {
 		// A cancelled delete may still have committed, so drop the cached copy to be safe.
 		if ctx.Err() != nil {
-			if cacheErr := deleteOneFromCache(shortURL); cacheErr != nil {
+			if cacheErr := evictURL(shortURL, false); cacheErr != nil {
 				log.Printf("[ERROR] cache: %v", cacheErr)
 			}
 		}
@@ -75,7 +75,7 @@ func deleteURL(ctx context.Context, shortURL string, userID int64) (string, erro
 	}
 
 	// Without this the link would keep redirecting from the cache until its TTL runs out.
-	if err := deleteOneFromCache(shortURL); err != nil {
+	if err := evictURL(shortURL, true); err != nil {
 		log.Printf("[ERROR] cache: %v", err)
 	}
 
@@ -88,14 +88,32 @@ func getShortURL(ctx context.Context, shortURL string, userID int64) (*URL, erro
 }
 
 // findURL is the public lookup used by redirects (cache first, then database).
+// Cache failures are logged and never fail the lookup.
 func findURL(ctx context.Context, shortURL string) (*URL, error) {
 
-	cachedURL, err := getOneFromCache(shortURL)
-	if err == nil {
-		return cachedURL, nil
+	if _, skip := untrusted.Load(shortURL); skip {
+		url, err := getURLByCode(ctx, shortURL)
+		if err == nil || errors.Is(err, ErrNotFound) {
+			// retry the eviction that failed earlier
+			if cacheErr := evictURL(shortURL, err != nil); cacheErr != nil {
+				log.Printf("[ERROR] %v", cacheErr)
+			}
+		}
+		return url, err
 	}
 
-	if !errors.Is(err, ErrCacheMiss) {
+	cachedURL, err := getOneFromCache(shortURL)
+	switch {
+	case err == nil:
+		return cachedURL, nil
+	case errors.Is(err, ErrNotFound): // tombstone
+		return nil, ErrNotFound
+	case errors.Is(err, ErrCacheCorrupt):
+		log.Printf("[ERROR] %v", err)
+		if err := evictURL(shortURL, false); err != nil {
+			log.Printf("[ERROR] %v", err)
+		}
+	case !errors.Is(err, ErrCacheMiss):
 		log.Printf("[ERROR] cache: %v", err)
 	}
 
