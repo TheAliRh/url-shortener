@@ -17,3 +17,11 @@ test-integration: vet
 cover:
 	set -a; [ -f .env.test ] && . ./.env.test; set +a; go test -count=1 -tags integration -coverprofile=coverage.out ./...
 	go tool cover -func=coverage.out | tail -1
+# Uses the DB settings from .env or the environment.
+.PHONY: migrate migrate-status
+
+migrate:
+	go run . migrate
+
+migrate-status:
+	go run . migrate status
