@@ -67,7 +67,9 @@ func deleteURL(ctx context.Context, shortURL string, userID int64) (string, erro
 	if err != nil {
 		// A cancelled delete may still have committed, so drop the cached copy to be safe.
 		if ctx.Err() != nil {
-			if cacheErr := evictURL(shortURL, false); cacheErr != nil {
+			cleanupCtx, cancel := cleanupContext(ctx)
+			defer cancel()
+			if cacheErr := evictURL(cleanupCtx, shortURL, false); cacheErr != nil {
 				log.Printf("[ERROR] cache: %v", cacheErr)
 			}
 		}
@@ -75,7 +77,9 @@ func deleteURL(ctx context.Context, shortURL string, userID int64) (string, erro
 	}
 
 	// Without this the link would keep redirecting from the cache until its TTL runs out.
-	if err := evictURL(shortURL, true); err != nil {
+	cleanupCtx, cancel := cleanupContext(ctx)
+	defer cancel()
+	if err := evictURL(cleanupCtx, shortURL, true); err != nil {
 		log.Printf("[ERROR] cache: %v", err)
 	}
 
@@ -95,14 +99,14 @@ func findURL(ctx context.Context, shortURL string) (*URL, error) {
 		url, err := getURLByCode(ctx, shortURL)
 		if err == nil || errors.Is(err, ErrNotFound) {
 			// retry the eviction that failed earlier
-			if cacheErr := evictURL(shortURL, err != nil); cacheErr != nil {
+			if cacheErr := evictURL(ctx, shortURL, err != nil); cacheErr != nil {
 				log.Printf("[ERROR] %v", cacheErr)
 			}
 		}
 		return url, err
 	}
 
-	cachedURL, err := getOneFromCache(shortURL)
+	cachedURL, err := getOneFromCache(ctx, shortURL)
 	switch {
 	case err == nil:
 		return cachedURL, nil
@@ -110,7 +114,7 @@ func findURL(ctx context.Context, shortURL string) (*URL, error) {
 		return nil, ErrNotFound
 	case errors.Is(err, ErrCacheCorrupt):
 		log.Printf("[ERROR] %v", err)
-		if err := evictURL(shortURL, false); err != nil {
+		if err := evictURL(ctx, shortURL, false); err != nil {
 			log.Printf("[ERROR] %v", err)
 		}
 	case !errors.Is(err, ErrCacheMiss):
@@ -123,7 +127,7 @@ func findURL(ctx context.Context, shortURL string) (*URL, error) {
 	}
 
 	// fill the cache for next time (key = the code only, same as getOneFromCache)
-	if err := setOneToCache(shortURL, url); err != nil {
+	if err := setOneToCache(ctx, shortURL, url); err != nil {
 		log.Printf("[ERROR] cache: %v", err)
 	}
 
