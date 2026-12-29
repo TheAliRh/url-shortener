@@ -324,6 +324,14 @@ The `user_id` index supports listing a user's URLs in descending ID order.
 
 The schema indexes sessions by user and expiration time.
 
+#### Expired-session cleanup
+
+- Authentication only accepts sessions with `expires_at > now()`, whether or not cleanup has run.
+- A background worker deletes rows with `expires_at <= now()` at startup and then every `SessionCleanupInterval` (Go duration, default `1h`). An invalid or non-positive value stops startup.
+- Rows are deleted in batches of 1000, each committed separately, using `FOR UPDATE SKIP LOCKED` so multiple instances do not wait on each other.
+- One run is limited to 1 minute. Anything left is picked up by the next run.
+- Shutdown cancels the worker and waits for it before closing the database. Failures are logged and retried at the next interval.
+
 ### 7.4 `api_keys`
 
 | Column | Meaning |
@@ -453,8 +461,8 @@ The priorities below distinguish blockers to a dependable MVP from later product
 
 ### P0 — Resolve before calling the MVP production-ready
 
-1. **Review session lifecycle and cleanup.**  
-   Session expiry is represented in the schema and checked by the authentication flow, but expired-session cleanup and a complete account/session management lifecycle should be verified and implemented.
+1. **Complete session and account management.**  
+   Expired sessions are rejected and cleaned up. The wider account and session management lifecycle still needs review.
 
 2. **Establish a production deployment baseline.**  
    Define deployment configuration, TLS termination, secret handling, database backups, health/readiness checks, structured logs, and a recovery procedure before public launch.
@@ -549,7 +557,7 @@ Only after the core MVP is stable, select one product capability based on actual
 ### Partially implemented or requiring follow-through
 
 - API-key infrastructure exists, but user-facing key-management routes are not registered in the reviewed router.
-- Session expiry exists, but complete lifecycle and cleanup behavior need review.
+- Expired sessions are cleaned up, but broader session and account management needs review.
 - CI passes, but the dependency-cache path emits a warning.
 - The root README still contains pre-refactor backend paths and commands.
 
@@ -571,7 +579,7 @@ Only after the core MVP is stable, select one product capability based on actual
 
 The project has progressed beyond a basic URL-shortener tutorial. It contains a real full-stack application, relational ownership model, authentication, caching, rate limiting, URL safety, integration tests, and a functioning CI pipeline. The latest CI run passes both backend and frontend jobs, with 73.9% backend statement coverage.
 
-However, a green CI run is not the same as production readiness. Important engineering work remains around session lifecycle, deployment operations, and browser token handling.
+However, a green CI run is not the same as production readiness. Important engineering work remains around session and account management, deployment operations, and browser token handling.
 
 ### Definition of a dependable MVP
 
