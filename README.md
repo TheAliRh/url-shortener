@@ -180,6 +180,7 @@ Backend configuration is documented in `backend/.env.example`.
 
 | Variable | Purpose |
 |---|---|
+| `SessionCleanupInterval` | How often expired sessions are deleted (default `1h`) |
 | `PORT` | Backend listening port, 1–65535 (required) |
 | `HOST` | Backend listening host (optional; empty means all interfaces) |
 | `BaseURL` | Public base URL used to generate short links |
