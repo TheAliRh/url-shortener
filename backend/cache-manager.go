@@ -13,7 +13,38 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-var ctx = context.Background()
+// await runs a Redis call and returns as soon as ctx ends. go-redis does not
+// interrupt a command already waiting on the socket when ctx is cancelled, so
+// an abandoned call finishes in the background, bounded by the client timeouts.
+func await[T any](ctx context.Context, call func() (T, error)) (T, error) {
+	var zero T
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+
+	type result struct {
+		value T
+		err   error
+	}
+	done := make(chan result, 1) // buffered, so an abandoned call can still exit
+	go func() {
+		value, err := call()
+		done <- result{value, err}
+	}()
+
+	select {
+	case r := <-done:
+		return r.value, r.err
+	case <-ctx.Done():
+		return zero, ctx.Err()
+	}
+}
+
+// cleanupContext is for cache maintenance that must run even if the client has
+// gone, such as evicting a link that is already deleted from the database.
+func cleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+}
 
 const (
 	defaultCacheTTL = 24 * time.Hour
@@ -34,16 +65,17 @@ const (
 var untrusted sync.Map // code -> *byte, unique per failure
 
 // evictURL removes code from the cache, or tombstones it if the link is known to be deleted.
-func evictURL(code string, deleted bool) error {
+func evictURL(ctx context.Context, code string, deleted bool) error {
 	mark := new(byte)
 	untrusted.Store(code, mark) // before the call, which may be slow
 
-	var err error
-	if deleted {
-		err = redisDB.Set(ctx, code, tombstone, tombstoneTTL).Err()
-	} else {
-		err = redisDB.Del(ctx, code).Err()
-	}
+	client := redisDB // the call may outlive this function
+	_, err := await(ctx, func() (int64, error) {
+		if deleted {
+			return 0, client.Set(ctx, code, tombstone, tombstoneTTL).Err()
+		}
+		return client.Del(ctx, code).Result()
+	})
 	if err != nil {
 		return fmt.Errorf("cache evict %q: %w", code, err)
 	}
@@ -69,23 +101,29 @@ func ttlWithJitter() time.Duration {
 	return cacheTTL + time.Duration(spread)
 }
 
-func setOneToCache(key string, value *URL) error {
+func setOneToCache(ctx context.Context, key string, value *URL) error {
 
 	data, err := json.Marshal(value)
 	if err != nil {
 		return fmt.Errorf("cache marshal %q: %w", key, err)
 	}
 
-	if err := redisDB.SetNX(ctx, key, data, ttlWithJitter()).Err(); err != nil {
+	client, ttl := redisDB, ttlWithJitter()
+	if _, err := await(ctx, func() (bool, error) {
+		return client.SetNX(ctx, key, data, ttl).Result()
+	}); err != nil {
 		return fmt.Errorf("cache set %q: %w", key, err)
 	}
 
 	return nil
 }
 
-func getOneFromCache(key string) (*URL, error) {
+func getOneFromCache(ctx context.Context, key string) (*URL, error) {
 
-	response, err := redisDB.Get(ctx, key).Result()
+	client := redisDB
+	response, err := await(ctx, func() (string, error) {
+		return client.Get(ctx, key).Result()
+	})
 	if err != nil {
 		if errors.Is(err, redis.Nil) {
 			return nil, ErrCacheMiss
