@@ -1182,3 +1182,135 @@ func TestIntegrationDisconnectAfterDeleteStillEvicts(t *testing.T) {
 		t.Errorf("cache holds %q, want the tombstone", v)
 	}
 }
+
+// addSessions inserts n sessions for a user, expiring the given interval from now.
+func addSessions(t *testing.T, userID int64, n int, fromNow string) {
+	t.Helper()
+	_, err := dbPool.Exec(ctx, `INSERT INTO sessions (user_id, token_hash, expires_at)
+		SELECT $1, decode(md5(random()::text || g::text), 'hex'), now() + $3::interval
+		FROM generate_series(1, $2::int) g`, userID, n, fromNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func countSessions(t *testing.T, userID int64) int {
+	t.Helper()
+	var n int
+	if err := dbPool.QueryRow(ctx, `SELECT count(*) FROM sessions WHERE user_id = $1`, userID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestIntegrationDeleteExpiredSessionsInBatches(t *testing.T) {
+	r := setupIntegration(t)
+	u := newUser(t, r) // signup leaves one valid session
+	const expired = 2*sessionCleanupBatchSize + 5
+	addSessions(t, u.id, expired, "-1 hour")
+
+	n, err := deleteExpiredSessions(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n < expired { // the database may hold other expired rows
+		t.Errorf("deleted %d, want at least %d", n, expired)
+	}
+	if got := countSessions(t, u.id); got != 1 {
+		t.Errorf("%d sessions left, want only the valid one", got)
+	}
+}
+
+func TestIntegrationSessionExpiringNowIsDeleted(t *testing.T) {
+	r := setupIntegration(t)
+	u := newUser(t, r)
+
+	// now() is fixed inside a transaction, so this hits the boundary exactly.
+	tx, err := dbPool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+
+	var id int64
+	err = tx.QueryRow(ctx, `UPDATE sessions SET expires_at = now() WHERE user_id = $1 RETURNING id`, u.id).Scan(&id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := deleteSessionBatch(ctx, tx, 1_000_000); err != nil {
+		t.Fatal(err)
+	}
+	var exists bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM sessions WHERE id = $1)`, id).Scan(&exists); err != nil {
+		t.Fatal(err)
+	}
+	if exists {
+		t.Error("a session expiring exactly now was kept")
+	}
+}
+
+func TestIntegrationSessionCleanupCancellation(t *testing.T) {
+	r := setupIntegration(t)
+	u := newUser(t, r)
+	addSessions(t, u.id, 1, "-1 hour")
+
+	tx, err := dbPool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "LOCK TABLE sessions IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+
+	c, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := deleteExpiredSessions(c); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("got %v, want context.DeadlineExceeded", err)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("took %v to stop", d)
+	}
+
+	// The worker must also stop while a run is blocked.
+	workerCtx, stop := context.WithCancel(context.Background())
+	done := startSessionCleanup(workerCtx, time.Hour)
+	time.Sleep(200 * time.Millisecond)
+	stop()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("worker did not stop")
+	}
+}
+
+func TestIntegrationSessionCleanupWorkerRepeats(t *testing.T) {
+	r := setupIntegration(t)
+	u := newUser(t, r)
+
+	workerCtx, stop := context.WithCancel(context.Background())
+	done := startSessionCleanup(workerCtx, 50*time.Millisecond)
+	defer func() { stop(); <-done }()
+
+	for round := 1; round <= 2; round++ {
+		addSessions(t, u.id, 1, "-1 hour")
+		deadline := time.Now().Add(3 * time.Second)
+		for countSessions(t, u.id) != 1 {
+			if time.Now().After(deadline) {
+				t.Fatalf("round %d: expired session was not removed", round)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+}
+
+// Authentication must not depend on cleanup having run.
+func TestIntegrationExpiredSessionIsRejected(t *testing.T) {
+	r := setupIntegration(t)
+	u := newUser(t, r)
+	if _, err := dbPool.Exec(ctx, `UPDATE sessions SET expires_at = now() - interval '1 second' WHERE user_id = $1`, u.id); err != nil {
+		t.Fatal(err)
+	}
+	wantStatus(t, call(t, r, "GET", "/api/url/", nil, u.token, u.ip), http.StatusUnauthorized)
+}
