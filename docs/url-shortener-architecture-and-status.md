@@ -362,7 +362,7 @@ Redis is not the system of record. PostgreSQL decides whether a link exists.
 
 - The record of failed invalidations is in memory. After a restart, or on another backend instance, a stale entry can redirect until its TTL expires (up to 1.1 × `CacheTTL`, about 26 hours by default).
 - A fill delayed longer than the 5-minute tombstone, or one that follows a failed tombstone write, can leave an unused stale entry in Redis, with the same exposure as above.
-- A Redis that accepts connections but does not reply slows requests before the fallback happens (about 6 seconds for a redirect in a local test).
+- A Redis that accepts connections but does not reply slows requests before the fallback happens (about 6 seconds for a redirect in a local test). Cancelling a request stops the URL-cache wait, not the rate limiter's.
 - Redis must be reachable at startup.
 
 ### 7.6 Migration history
