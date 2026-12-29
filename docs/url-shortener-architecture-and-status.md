@@ -160,7 +160,7 @@ url-shortener/
 | `bodylimit.go` | Request-body size limits |
 | `securityheaders.go` | HTTP security headers |
 | `schema.go` | URL data structure |
-| `migrations/` | SQL schema changes, applied in filename order by the integration-test setup |
+| `migrations/` | SQL schema changes, applied in version order by `go run . migrate` |
 
 The backend currently uses Go's `package main` across its files. This is a compact monolithic application, not a collection of independently deployable services.
 
@@ -390,7 +390,15 @@ Redis is not the system of record. PostgreSQL decides whether a link exists.
 | `002_users_api_keys_ownership.sql` | Adds users and API keys, then assigns existing URLs to a legacy user |
 | `003_passwords_sessions.sql` | Adds password hashes, case-insensitive email uniqueness, and sessions |
 
-Integration tests apply these migrations in sorted filename order. A dedicated migration runner for normal application deployments is not currently evident in the reviewed repository.
+Migrations are embedded in the binary and applied only by an explicit command, `go run . migrate` (`migrate status` to inspect). Server startup never changes the schema.
+
+- [goose](https://github.com/pressly/goose) applies pending files in version order and records them in `goose_db_version`.
+- A PostgreSQL advisory lock prevents concurrent runs.
+- Each file runs in its own transaction. A failure is rolled back, names the file and stops the run; earlier files stay applied.
+- Migrations are forward-only. Recover with a new migration or a backup.
+- A database created earlier with `psql` is adopted by running `migrate`, because 001–003 are safe to re-run. This does not verify that existing tables match the expected shape.
+- Readiness (`/health/ready`) checks connectivity only, not the schema version.
+- Integration tests create temporary databases, so their PostgreSQL user needs `CREATEDB`.
 
 ---
 
@@ -493,7 +501,7 @@ The priorities below distinguish blockers to a dependable MVP from later product
 1. Add API-key creation, listing, and revocation endpoints and a corresponding frontend flow, if API keys remain part of the intended product.
 2. Add URL expiration and custom aliases only after defining product requirements and database constraints.
 3. Add click analytics with a clear event model, retention policy, and aggregation strategy.
-4. Add database migration tooling and a documented upgrade/rollback process.
+4. Define and rehearse a backup and restore procedure for schema upgrades.
 5. Add Docker Compose for local development if it materially simplifies onboarding.
 6. Add pagination metadata and consistent API response/error conventions.
 7. Add account deletion and explicit data-retention behavior.
@@ -528,7 +536,6 @@ Keep the next steps narrow and measurable.
 ### Phase 2 — Complete operational fundamentals
 
 - Add a reproducible local environment, preferably with Docker Compose.
-- Document migration application for both development and deployment.
 - Add structured logs and basic metrics.
 - Define backup and restore procedures.
 - Document required secrets and production environment variables.
