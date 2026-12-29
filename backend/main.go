@@ -23,6 +23,19 @@ func main() {
 		log.Fatalf("[FATAL] loading .env: %v", err)
 	}
 
+	// "migrate" is an explicit command; starting the server never changes the schema.
+	if len(os.Args) > 1 {
+		if os.Args[1] != "migrate" {
+			log.Fatalf("[FATAL] unknown command %q (%s)", os.Args[1], migrateUsage)
+		}
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		if err := runMigrateCommand(ctx, os.Args[2:], os.Stdout); err != nil {
+			log.Fatalf("[FATAL] %v", err)
+		}
+		return
+	}
+
 	addr, err := serverAddressFromEnv()
 	if err != nil {
 		log.Fatalf("[FATAL] config: %v", err)
