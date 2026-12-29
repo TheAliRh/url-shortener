@@ -6,7 +6,7 @@
 //
 // They read the same environment variables as the app (DBHost, DBPort, DBUser, DBPassword,
 // DBName, DBSSLMode, CacheHost, CachePort, ...). If DBHost is empty, every test is skipped.
-// Use a dedicated database: the migrations are applied on first use, and each test removes
+// Use a dedicated database: pending migrations are applied on first use, and each test removes
 // the users it creates (their links, sessions and keys go with them).
 package main
 
@@ -17,13 +17,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,6 +31,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -76,12 +76,14 @@ func initIntegration() error {
 		}
 	}
 
-	files, err := filepath.Glob("migrations/*.sql")
-	if err != nil || len(files) == 0 {
-		return fmt.Errorf("no migrations found (err=%v)", err)
+	// Uses the same code as "go run . migrate".
+	files, err := fs.Sub(embeddedMigrations, "migrations")
+	if err != nil {
+		return err
 	}
-	sort.Strings(files)
-	if err := applyMigrations(files); err != nil {
+	db := stdlib.OpenDBFromPool(dbPool)
+	defer db.Close()
+	if err := migrateUp(ctx, db, files, io.Discard); err != nil {
 		return err
 	}
 
@@ -90,19 +92,6 @@ func initIntegration() error {
 	safeBrowsing = nil
 
 	itRouter = newRouter()
-	return nil
-}
-
-func applyMigrations(files []string) error {
-	for _, f := range files {
-		sql, err := os.ReadFile(f)
-		if err != nil {
-			return err
-		}
-		if _, err := dbPool.Exec(ctx, string(sql)); err != nil {
-			return fmt.Errorf("migration %s: %w", f, err)
-		}
-	}
 	return nil
 }
 
@@ -734,15 +723,6 @@ func TestIntegrationLargeBodiesAreRejectedEverywhere(t *testing.T) {
 	huge := fmt.Sprintf(`{"email":"x@example.test","password":"%s"}`, strings.Repeat("p", 3*maxAuthBody))
 	for _, path := range []string{"/api/auth/signup", "/api/auth/login"} {
 		wantStatus(t, call(t, r, "POST", path, huge, "", randomIP()), http.StatusRequestEntityTooLarge)
-	}
-}
-
-func TestIntegrationMigrationsAreIdempotent(t *testing.T) {
-	setupIntegration(t)
-	files, _ := filepath.Glob("migrations/*.sql")
-	sort.Strings(files)
-	if err := applyMigrations(files); err != nil {
-		t.Fatalf("applying the migrations a second time failed: %v", err)
 	}
 }
 
