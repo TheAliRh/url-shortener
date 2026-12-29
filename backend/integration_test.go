@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -44,6 +45,9 @@ var (
 	itRouter *gin.Engine
 	errSkip  = errors.New("integration environment not configured")
 )
+
+// ctx is for Redis calls made by the tests themselves.
+var ctx = context.Background()
 
 func setupIntegration(t *testing.T) *gin.Engine {
 	t.Helper()
@@ -1029,7 +1033,7 @@ func TestIntegrationMalformedCacheData(t *testing.T) {
 				t.Fatal(err)
 			}
 			wantRedirect(t, r, code, long)
-			got, err := getOneFromCache(code)
+			got, err := getOneFromCache(ctx, code)
 			if err != nil || got.LongURL != long {
 				t.Errorf("cache not repaired: %+v, %v", got, err)
 			}
@@ -1047,8 +1051,134 @@ func TestIntegrationLateCacheFillAfterDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	deleteLink(t, r, u, code)
-	if err := setOneToCache(code, row); err != nil {
+	if err := setOneToCache(ctx, code, row); err != nil {
 		t.Fatal(err)
 	}
 	wantGone(t, r, code)
+}
+
+// hungRedis accepts connections and never replies.
+func hungRedis(t *testing.T) {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var conns []net.Conn
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			conns = append(conns, c)
+			mu.Unlock()
+		}
+	}()
+	t.Cleanup(func() {
+		_ = l.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range conns {
+			_ = c.Close()
+		}
+	})
+	useRedis(t, redis.Options{Addr: l.Addr().String(), ReadTimeout: 10 * time.Second, MaxRetries: -1})
+}
+
+func TestIntegrationCancelledCacheOperations(t *testing.T) {
+	setupIntegration(t)
+	const code = "cancel1"
+
+	ops := map[string]func(context.Context) error{
+		"read": func(c context.Context) error {
+			_, err := getOneFromCache(c, code)
+			return err
+		},
+		"write": func(c context.Context) error {
+			return setOneToCache(c, code, &URL{ShortURL: code, LongURL: "https://example.com"})
+		},
+		"tombstone": func(c context.Context) error { return evictURL(c, code, true) },
+		"delete":    func(c context.Context) error { return evictURL(c, code, false) },
+	}
+
+	for name, op := range ops {
+		t.Run(name+" already cancelled", func(t *testing.T) {
+			t.Cleanup(func() { untrusted.Delete(code) })
+			if err := redisDB.Set(ctx, code, "before", time.Minute).Err(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { redisDB.Del(ctx, code) })
+
+			c, cancel := context.WithCancel(context.Background())
+			cancel()
+			if err := op(c); !errors.Is(err, context.Canceled) {
+				t.Errorf("got %v, want context.Canceled", err)
+			}
+			if v, _ := redisDB.Get(ctx, code).Result(); v != "before" {
+				t.Errorf("Redis was changed: %q", v)
+			}
+		})
+
+		t.Run(name+" cancelled while waiting", func(t *testing.T) {
+			t.Cleanup(func() { untrusted.Delete(code) })
+			hungRedis(t)
+			c, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			time.AfterFunc(100*time.Millisecond, cancel)
+
+			start := time.Now()
+			err := op(c)
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("got %v, want context.Canceled", err)
+			}
+			if d := time.Since(start); d > 2*time.Second {
+				t.Errorf("took %v after cancellation", d)
+			}
+			if name == "tombstone" || name == "delete" {
+				if _, ok := untrusted.Load(code); !ok {
+					t.Error("cancelled eviction must leave the code untrusted")
+				}
+			}
+		})
+	}
+}
+
+// cancelOnSet cancels the request just as the tombstone is about to be written.
+type cancelOnSet struct{ cancel context.CancelFunc }
+
+func (cancelOnSet) DialHook(next redis.DialHook) redis.DialHook { return next }
+func (cancelOnSet) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+func (h cancelOnSet) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(c context.Context, cmd redis.Cmder) error {
+		if cmd.Name() == "set" {
+			h.cancel()
+		}
+		return next(c, cmd)
+	}
+}
+
+func TestIntegrationDisconnectAfterDeleteStillEvicts(t *testing.T) {
+	r := setupIntegration(t)
+	u := newUser(t, r)
+	code := createLink(t, r, u, "https://example.com/disconnect")
+	wantRedirect(t, r, code, "https://example.com/disconnect")
+
+	c, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	useRedis(t, *redisDB.Options(), cancelOnSet{cancel})
+
+	if _, err := deleteURL(c, code, u.id); err != nil {
+		t.Fatal(err)
+	}
+	if c.Err() == nil {
+		t.Fatal("precondition: request context should be cancelled")
+	}
+	if v, _ := redisDB.Get(ctx, code).Result(); v != tombstone {
+		t.Errorf("cache holds %q, want the tombstone", v)
+	}
 }
