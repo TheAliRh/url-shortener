@@ -1,3 +1,4 @@
+-- +goose Up
 -- Passwords are nullable so the legacy user and CLI-created users keep working
 ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash TEXT;
 

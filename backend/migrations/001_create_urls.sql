@@ -1,3 +1,4 @@
+-- +goose Up
 CREATE TABLE IF NOT EXISTS urls (
     id         SERIAL PRIMARY KEY,
     short_url  TEXT        NOT NULL,
