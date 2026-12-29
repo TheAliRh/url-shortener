@@ -58,6 +58,11 @@ func main() {
 		log.Fatalf("[FATAL] auth: %v", err)
 	}
 
+	cleanupInterval, err := sessionCleanupInterval()
+	if err != nil {
+		log.Fatalf("[FATAL] config: %v", err)
+	}
+
 	router := newRouter(gin.Logger())
 
 	log.Printf("Starting server on %s...", addr)
@@ -71,11 +76,20 @@ func main() {
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    16 << 10,
 	}
-	// On Ctrl+C / SIGTERM finish in-flight requests, then let the deferred closeDB/closeCache run.
+	// Cancelled on Ctrl+C / SIGTERM, or when main returns.
 	stop, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
 
+	// Deferred calls run last-in first-out, so the worker stops before closeDB.
+	cleanupDone := startSessionCleanup(stop, cleanupInterval)
+	defer func() {
+		cancel()
+		<-cleanupDone
+	}()
+
+	// Finish in-flight requests before main returns and closes the connections.
+	shutdownDone := make(chan struct{})
 	go func() {
+		defer close(shutdownDone)
 		<-stop.Done()
 		shutdownCtx, done := context.WithTimeout(context.Background(), 10*time.Second)
 		defer done()
@@ -88,6 +102,7 @@ func main() {
 		log.Printf("[ERROR] server: %v", err) // not Fatalf: that would skip the deferred closes
 		return
 	}
+	<-shutdownDone
 	log.Print("Server stopped")
 
 }
