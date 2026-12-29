@@ -116,9 +116,9 @@ func newRouter(middleware ...gin.HandlerFunc) *gin.Engine {
 	router.Use(securityHeaders()) // must come before the routes it should protect
 
 	{
-		router.GET("/health", func(c *gin.Context) { // Endpoint for health check
-			c.JSON(200, gin.H{"status": "ok"})
-		})
+		router.GET("/health/live", noStore(), liveHandler)
+		router.GET("/health/ready", noStore(), readyHandler)
+		router.GET("/health", noStore(), readyHandler) // kept for existing callers
 
 		router.GET("/favicon.ico", func(c *gin.Context) { c.Status(http.StatusNoContent) })
 
