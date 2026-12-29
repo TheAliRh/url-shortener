@@ -1,13 +1,13 @@
 # URL Shortener — Architecture, Data Model, and Project Status
 
-> **Document status:** Repository snapshot reviewed on 2026-12-27  
+> **Document status:** Repository snapshot reviewed on 2026-12-29  
 > **Repository:** [TheAliRh/url-shortener](https://github.com/TheAliRh/url-shortener)  
 > **Reviewed branch:** `main`  
-> **Reviewed commit:** `b7c7c55ac0ae79fc1bfb56e4781c6335aaaffd84`  
+> **Base commit:** `16446e2`, plus local changes not yet committed when reviewed  
 > **Project classification:** Full-stack URL-shortening application / portfolio project  
 > **Current maturity:** Working MVP foundation; not production-ready
 
-This document describes the implementation visible in the repository at the reviewed commit. It distinguishes implemented behavior from planned product capabilities and identifies the engineering work required before production deployment.
+This document describes the implementation at the base commit with those local changes. It distinguishes implemented behavior from planned product capabilities and identifies the engineering work required before production deployment.
 
 ---
 
@@ -268,7 +268,9 @@ The following routes are registered in `backend/main.go` at the reviewed commit.
 
 | Method | Path | Authentication | Purpose |
 |---|---|---|---|
-| `GET` | `/health` | No | Basic health response |
+| `GET` | `/health/live` | No | Liveness |
+| `GET` | `/health/ready` | No | Readiness |
+| `GET` | `/health` | No | Alias of readiness |
 | `GET` | `/:code` | No | Redirect to the destination URL |
 | `POST` | `/api/auth/signup` | No | Create an account |
 | `POST` | `/api/auth/login` | No | Authenticate and create a session |
@@ -281,6 +283,13 @@ The following routes are registered in `backend/main.go` at the reviewed commit.
 All authenticated routes use the `Authorization: Bearer <token>` header.
 
 **Important implementation distinction:** the database contains an `api_keys` table and the backend has API-key authentication lookup code. However, the reviewed router does not register API-key creation, listing, or revocation endpoints. Do not describe API-key self-service management as a completed user-facing feature.
+
+### Health checks
+
+- `/health/live` returns 200 without touching PostgreSQL or Redis. Use it to decide whether to restart the process.
+- `/health/ready` pings both with a shared 2-second timeout. It returns 200 `{"status":"ok"}` or 503 `{"status":"unavailable"}`. Causes are logged, not returned.
+- `/health` behaves like `/health/ready`. It used to return 200 unconditionally, so do not use it for restart checks.
+- Readiness requires Redis even though redirects and deletions can fall back to PostgreSQL (7.5). A Redis outage can therefore make a load balancer remove every instance.
 
 ---
 
@@ -415,7 +424,9 @@ These are meaningful engineering features. They do not, by themselves, establish
 
 ## 9. Testing and CI status
 
-### Latest observed GitHub Actions run
+### Last recorded GitHub Actions run
+
+This run is for an older commit and does not cover the local changes.
 
 - **Run:** [CI run 52133090586](https://github.com/TheAliRh/url-shortener/actions/runs/52133090586)
 - **Commit:** `b7c7c55ac0ae79fc1bfb56e4781c6335aaaffd84`
@@ -465,7 +476,7 @@ The priorities below distinguish blockers to a dependable MVP from later product
    Expired sessions are rejected and cleaned up. The wider account and session management lifecycle still needs review.
 
 2. **Establish a production deployment baseline.**  
-   Define deployment configuration, TLS termination, secret handling, database backups, health/readiness checks, structured logs, and a recovery procedure before public launch.
+   Define deployment configuration, TLS termination, secret handling, database backups, structured logs, and a recovery procedure before public launch.
 
 ### P1 — Important quality and security improvements
 
@@ -606,12 +617,12 @@ The project should demonstrate that its author can design, implement, test, secu
 ## 14. Review references
 
 - Repository: https://github.com/TheAliRh/url-shortener
-- Latest reviewed commit: https://github.com/TheAliRh/url-shortener/commit/b7c7c55ac0ae79fc1bfb56e4781c6335aaaffd84
-- Latest inspected CI run: https://github.com/TheAliRh/url-shortener/actions/runs/52133090586
+- Base commit: https://github.com/TheAliRh/url-shortener/commit/16446e2
+- Last recorded CI run (commit `b7c7c55`): https://github.com/TheAliRh/url-shortener/actions/runs/52133090586
 - Backend entry point: `backend/main.go`
 - Backend module: `backend/go.mod`
 - CI workflow: `.github/workflows/ci.yml`
 - Database migrations: `backend/migrations/`
 - Frontend entry point: `frontend/src/App.jsx`
 
-> **Maintenance note:** Update this document when the API surface, schema, architecture, CI workflow, or project maturity changes. The commit hash and CI metrics above describe the reviewed snapshot, not a live status feed.
+> **Maintenance note:** Update this document when the API surface, schema, architecture, CI workflow, or project maturity changes. The commit hashes and CI metrics above describe past snapshots, not a live status feed.
