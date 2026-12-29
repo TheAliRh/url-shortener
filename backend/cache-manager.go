@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -20,6 +21,35 @@ const (
 )
 
 var cacheTTL = defaultCacheTTL
+
+// A deleted link leaves a tombstone, so that a redirect which read the row just
+// before the delete cannot cache it again. It only has to outlive such a request.
+const (
+	tombstone    = "deleted"
+	tombstoneTTL = 5 * time.Minute
+)
+
+// untrusted holds codes whose cache entry could not be updated. Redirects for
+// them skip the cache. It is per process and is lost on restart.
+var untrusted sync.Map // code -> *byte, unique per failure
+
+// evictURL removes code from the cache, or tombstones it if the link is known to be deleted.
+func evictURL(code string, deleted bool) error {
+	mark := new(byte)
+	untrusted.Store(code, mark) // before the call, which may be slow
+
+	var err error
+	if deleted {
+		err = redisDB.Set(ctx, code, tombstone, tombstoneTTL).Err()
+	} else {
+		err = redisDB.Del(ctx, code).Err()
+	}
+	if err != nil {
+		return fmt.Errorf("cache evict %q: %w", code, err)
+	}
+	untrusted.CompareAndDelete(code, mark) // keep a newer failure's mark
+	return nil
+}
 
 func initCacheTTL() error {
 	raw := os.Getenv("CacheTTL")
@@ -46,7 +76,7 @@ func setOneToCache(key string, value *URL) error {
 		return fmt.Errorf("cache marshal %q: %w", key, err)
 	}
 
-	if err := redisDB.Set(ctx, key, data, ttlWithJitter()).Err(); err != nil {
+	if err := redisDB.SetNX(ctx, key, data, ttlWithJitter()).Err(); err != nil {
 		return fmt.Errorf("cache set %q: %w", key, err)
 	}
 
@@ -60,21 +90,25 @@ func getOneFromCache(key string) (*URL, error) {
 		if errors.Is(err, redis.Nil) {
 			return nil, ErrCacheMiss
 		}
+		if redis.HasErrorPrefix(err, "WRONGTYPE") {
+			return nil, fmt.Errorf("cache get %q: %w: %w", key, ErrCacheCorrupt, err)
+		}
 		return nil, fmt.Errorf("cache get %q: %w", key, err)
+	}
+
+	if response == tombstone {
+		return nil, ErrNotFound
 	}
 
 	url := &URL{}
 
 	if err := json.Unmarshal([]byte(response), url); err != nil {
-		return nil, fmt.Errorf("cache decode %q: %w", key, err)
+		return nil, fmt.Errorf("cache decode %q: %w: %w", key, ErrCacheCorrupt, err)
+	}
+	// Valid JSON is not enough: "{}" or another link's record must not be served.
+	if url.ShortURL != key || url.LongURL == "" {
+		return nil, fmt.Errorf("cache decode %q: %w: wrong or missing fields", key, ErrCacheCorrupt)
 	}
 
 	return url, nil
-}
-
-func deleteOneFromCache(key string) error {
-	if err := redisDB.Del(ctx, key).Err(); err != nil {
-		return fmt.Errorf("cache delete %q: %w", key, err)
-	}
-	return nil
 }
