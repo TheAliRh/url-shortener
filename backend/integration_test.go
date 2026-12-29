@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/redis/go-redis/v9"
 )
 
 const (
@@ -418,7 +419,7 @@ func TestIntegrationLinkLifecycle(t *testing.T) {
 	wantStatus(t, call(t, r, "GET", "/"+code, nil, "", randomIP()), http.StatusNotFound)
 	wantStatus(t, call(t, r, "GET", "/api/url/shortened/"+code, nil, u.token, u.ip), http.StatusNotFound)
 	wantStatus(t, call(t, r, "DELETE", "/api/url/shortened/"+code, nil, u.token, u.ip), http.StatusNotFound)
-	if n, _ := redisDB.Exists(ctx, code).Result(); n != 0 {
+	if v, _ := redisDB.Get(ctx, code).Result(); v != tombstone {
 		t.Error("deleted link is still in the cache")
 	}
 }
@@ -908,4 +909,146 @@ func TestIntegrationURLQueries(t *testing.T) {
 	if _, err := getURLByCode(c, first.ShortURL); !errors.Is(err, ErrNotFound) {
 		t.Errorf("after delete: got %v, want ErrNotFound", err)
 	}
+}
+
+// useRedis swaps the shared client for the duration of a test.
+func useRedis(t *testing.T, opts redis.Options, hooks ...redis.Hook) {
+	t.Helper()
+	old, client := redisDB, redis.NewClient(&opts)
+	for _, h := range hooks {
+		client.AddHook(h)
+	}
+	redisDB = client
+	t.Cleanup(func() { redisDB = old; _ = client.Close() })
+}
+
+// failWrites rejects SET and DEL on one key; everything else reaches Redis.
+type failWrites struct{ key string }
+
+func (failWrites) DialHook(next redis.DialHook) redis.DialHook { return next }
+func (failWrites) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+func (f failWrites) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(c context.Context, cmd redis.Cmder) error {
+		args := cmd.Args()
+		if (cmd.Name() == "set" || cmd.Name() == "del") && len(args) > 1 && args[1] == f.key {
+			err := errors.New("injected redis failure")
+			cmd.SetErr(err)
+			return err
+		}
+		return next(c, cmd)
+	}
+}
+
+func wantRedirect(t *testing.T, r http.Handler, code, long string) {
+	t.Helper()
+	w := call(t, r, "GET", "/"+code, nil, "", randomIP())
+	wantStatus(t, w, http.StatusFound)
+	if got := w.Header().Get("Location"); got != long {
+		t.Fatalf("Location = %q, want %q", got, long)
+	}
+}
+
+func deleteLink(t *testing.T, r http.Handler, u testUser, code string) {
+	t.Helper()
+	wantStatus(t, call(t, r, "DELETE", "/api/url/shortened/"+code, nil, u.token, u.ip), http.StatusOK)
+}
+
+func wantGone(t *testing.T, r http.Handler, code string) {
+	t.Helper()
+	wantStatus(t, call(t, r, "GET", "/"+code, nil, "", randomIP()), http.StatusNotFound)
+}
+
+func TestIntegrationRedisOutage(t *testing.T) {
+	r := setupIntegration(t)
+	u := newUser(t, r)
+	const long = "https://example.com/outage"
+	code := createLink(t, r, u, long)
+	wantRedirect(t, r, code, long) // now cached
+	healthy := redisDB
+
+	useRedis(t, redis.Options{Addr: "127.0.0.1:1", MaxRetries: -1})
+	wantRedirect(t, r, code, long)
+	deleteLink(t, r, u, code)
+	wantGone(t, r, code)
+
+	// Redis returns still holding the old entry: it must not be served.
+	redisDB = healthy
+	if n, err := redisDB.Exists(ctx, code).Result(); err != nil || n != 1 {
+		t.Fatalf("precondition: stale entry should remain (n=%d, err=%v)", n, err)
+	}
+	wantGone(t, r, code)
+	if v, _ := redisDB.Get(ctx, code).Result(); v != tombstone {
+		t.Errorf("eviction was not retried: cache holds %q", v)
+	}
+	if _, ok := untrusted.Load(code); ok {
+		t.Error("code still marked after a successful retry")
+	}
+}
+
+func TestIntegrationFailedInvalidation(t *testing.T) {
+	r := setupIntegration(t)
+	u := newUser(t, r)
+	const long = "https://example.com/invalidate"
+	code := createLink(t, r, u, long)
+	wantRedirect(t, r, code, long)
+	t.Cleanup(func() { untrusted.Delete(code) })
+
+	useRedis(t, *redisDB.Options(), failWrites{code})
+	deleteLink(t, r, u, code) // PostgreSQL succeeded, so the request does
+	if n, _ := redisDB.Exists(ctx, code).Result(); n != 1 {
+		t.Fatal("precondition: stale entry should remain")
+	}
+	wantGone(t, r, code)
+	wantGone(t, r, code)
+}
+
+func TestIntegrationMalformedCacheData(t *testing.T) {
+	r := setupIntegration(t)
+	u := newUser(t, r)
+	const long = "https://example.com/malformed"
+	code := createLink(t, r, u, long)
+
+	for name, bad := range map[string]string{
+		"not json":     "not json",
+		"empty object": "{}",
+		"null":         "null",
+		"wrong code":   `{"short_url":"other","long_url":"https://example.com/other"}`,
+		"wrong type":   "", // a list instead of a string
+	} {
+		t.Run(name, func(t *testing.T) {
+			redisDB.Del(ctx, code)
+			var err error
+			if name == "wrong type" {
+				err = redisDB.LPush(ctx, code, "x").Err()
+			} else {
+				err = redisDB.Set(ctx, code, bad, time.Minute).Err()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantRedirect(t, r, code, long)
+			got, err := getOneFromCache(code)
+			if err != nil || got.LongURL != long {
+				t.Errorf("cache not repaired: %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+// A redirect that read the row before a delete must not cache it afterwards.
+func TestIntegrationLateCacheFillAfterDelete(t *testing.T) {
+	r := setupIntegration(t)
+	u := newUser(t, r)
+	code := createLink(t, r, u, "https://example.com/race")
+	row, err := getURLByCode(context.Background(), code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleteLink(t, r, u, code)
+	if err := setOneToCache(code, row); err != nil {
+		t.Fatal(err)
+	}
+	wantGone(t, r, code)
 }
