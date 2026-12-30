@@ -1,9 +1,11 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
-	"log"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -11,76 +13,85 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/redis/go-redis/v9"
+
 	"github.com/gin-gonic/gin"
 	"github.com/joho/godotenv"
 )
 
 func main() {
+	slog.SetDefault(newLogger(os.Stderr))
+	redis.SetLogger(redisLogger{})
+	gin.DebugPrintFunc = func(format string, v ...any) { slog.Debug(fmt.Sprintf(format, v...)) }
 	// Load environment variables from .env if available.
 	// Deployment platforms may provide environment variables directly.
 	err := godotenv.Load()
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		log.Fatalf("[FATAL] loading .env: %v", err)
+		fatal("loading .env failed", "error", err)
 	}
+
+	// Gin's debug mode is opt-in through GIN_MODE.
+	gin.SetMode(cmp.Or(os.Getenv("GIN_MODE"), gin.ReleaseMode))
 
 	// "migrate" is an explicit command; starting the server never changes the schema.
 	if len(os.Args) > 1 {
 		if os.Args[1] != "migrate" {
-			log.Fatalf("[FATAL] unknown command %q (%s)", os.Args[1], migrateUsage)
+			fatal("unknown command", "command", os.Args[1], "usage", migrateUsage)
 		}
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
 		if err := runMigrateCommand(ctx, os.Args[2:], os.Stdout); err != nil {
-			log.Fatalf("[FATAL] %v", err)
+			fatal("migrate failed", "error", err)
 		}
 		return
 	}
 
 	addr, err := serverAddressFromEnv()
 	if err != nil {
-		log.Fatalf("[FATAL] config: %v", err)
+		fatal("invalid configuration", "error", err)
 	}
 
 	if err := initBaseURL(); err != nil {
-		log.Fatalf("[FATAL] config: %v", err)
+		fatal("invalid configuration", "error", err)
 	}
 
 	// Initialize database connection
 	err = initDB()
 	if err != nil {
-		log.Fatalf("[FATAL] database: %v", err)
+		fatal("database setup failed", "error", err)
 	}
 	defer closeDB()
 
 	// Initialize cache connection
 	err = initCache()
 	if err != nil {
-		log.Fatalf("[FATAL] cache: %v", err)
+		fatal("cache setup failed", "error", err)
 	}
 	defer closeCache()
 
 	if err := initCacheTTL(); err != nil {
-		log.Fatalf("[FATAL] cache: %v", err)
+		fatal("cache setup failed", "error", err)
 	}
 
 	if err := initURLSafety(); err != nil {
-		log.Fatalf("[FATAL] url safety: %v", err)
+		fatal("url safety setup failed", "error", err)
 	}
 
 	if err := initAuth(); err != nil {
-		log.Fatalf("[FATAL] auth: %v", err)
+		fatal("auth setup failed", "error", err)
 	}
 
 	cleanupInterval, err := sessionCleanupInterval()
 	if err != nil {
-		log.Fatalf("[FATAL] config: %v", err)
+		fatal("invalid configuration", "error", err)
 	}
 
-	router := newRouter(gin.Logger())
+	router := newRouter()
 
-	log.Printf("Starting server on %s...", addr)
+	slog.Info("starting server", "address", addr)
 
 	srv := &http.Server{
+		ErrorLog:          slog.NewLogLogger(slog.Default().Handler(), slog.LevelError),
 		Addr:              addr,
 		Handler:           router,
 		ReadHeaderTimeout: 5 * time.Second,
@@ -107,25 +118,24 @@ func main() {
 		shutdownCtx, done := context.WithTimeout(context.Background(), 10*time.Second)
 		defer done()
 		if err := srv.Shutdown(shutdownCtx); err != nil {
-			log.Printf("[ERROR] shutdown: %v", err)
+			slog.Error("shutdown failed", "error", err)
 		}
 	}()
 
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.Printf("[ERROR] server: %v", err) // not Fatalf: that would skip the deferred closes
+		slog.Error("server failed", "error", err) // not fatal: that would skip the deferred closes
 		return
 	}
 	<-shutdownDone
-	log.Print("Server stopped")
+	slog.Info("server stopped")
 
 }
 
 // newRouter builds the full route tree. Tests call it without the request logger.
-func newRouter(middleware ...gin.HandlerFunc) *gin.Engine {
+func newRouter() *gin.Engine {
 	// Routers
 	router := gin.New()
-	router.Use(middleware...)
-	router.Use(gin.Recovery())
+	router.Use(requestID(), accessLog(), recovery())
 	router.Use(securityHeaders()) // must come before the routes it should protect
 
 	{
@@ -172,7 +182,7 @@ func newRouter(middleware ...gin.HandlerFunc) *gin.Engine {
 					c.Header("Retry-After", "30")
 					c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Couldn't verify this link right now. Try again shortly."})
 				default:
-					log.Printf("[ERROR] create: %v", err) // your original 500 handling, unchanged
+					slog.ErrorContext(c.Request.Context(), "create url failed", "error", err)
 					c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal server error"})
 				}
 				return
@@ -191,6 +201,7 @@ func newRouter(middleware ...gin.HandlerFunc) *gin.Engine {
 					c.JSON(http.StatusNotFound, gin.H{"error": "Short URL not found"})
 					return
 				} else {
+					slog.ErrorContext(c.Request.Context(), "delete url failed", "error", err, "code", shortURL)
 					c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal server error"})
 					return
 				}
@@ -207,7 +218,7 @@ func newRouter(middleware ...gin.HandlerFunc) *gin.Engine {
 				if errors.Is(err, ErrNotFound) {
 					c.JSON(http.StatusNotFound, gin.H{"error": "Short URL not found"})
 				} else {
-					log.Printf("[ERROR] get: %v", err)
+					slog.ErrorContext(c.Request.Context(), "get url failed", "error", err, "code", shortURL)
 					c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal server error"})
 				}
 				return
@@ -223,7 +234,7 @@ func newRouter(middleware ...gin.HandlerFunc) *gin.Engine {
 
 			resp, err := getAllURLS(c.Request.Context(), userID, limit, offset)
 			if err != nil {
-				log.Printf("[ERROR] list: %v", err)
+				slog.ErrorContext(c.Request.Context(), "list urls failed", "error", err)
 				c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal server error"})
 				return
 			}
@@ -234,7 +245,7 @@ func newRouter(middleware ...gin.HandlerFunc) *gin.Engine {
 	}
 
 	if err := router.SetTrustedProxies(nil); err != nil { // not behind a proxy: use the TCP address only
-		log.Fatalf("[FATAL] proxies: %v", err)
+		fatal("proxy setup failed", "error", err)
 	}
 
 	return router
