@@ -291,6 +291,16 @@ All authenticated routes use the `Authorization: Bearer <token>` header.
 - `/health` behaves like `/health/ready`. It used to return 200 unconditionally, so do not use it for restart checks.
 - Readiness requires Redis even though redirects and deletions can fall back to PostgreSQL (7.5). A Redis outage can therefore make a load balancer remove every instance.
 
+### Logging and request correlation
+
+- Logs are JSON (`log/slog`) on standard error.
+- A client `X-Request-ID` is kept if it has 1-64 characters from `A-Z a-z 0-9 . _ -`; otherwise one is generated. It is returned in the response and added as `request_id` to records logged with that request's context.
+- Each request produces one record with method, route pattern, status, duration and client IP. Query strings, headers and bodies are not logged.
+- Passwords, session tokens, API keys and authorization headers must never be passed to the logger. Key-based redaction is only a safety net; it does not scan messages or error text.
+- Client IPs, short codes, user IDs and blocked hostnames do appear, so set log retention accordingly.
+- `migrate` prints its results as plain text on standard output; its errors are JSON.
+- Request IDs help debugging and are not authenticated: a client can reuse one.
+
 ---
 
 ## 7. Data model and persistence
@@ -484,7 +494,7 @@ The priorities below distinguish blockers to a dependable MVP from later product
    Expired sessions are rejected and cleaned up. The wider account and session management lifecycle still needs review.
 
 2. **Establish a production deployment baseline.**  
-   Define deployment configuration, TLS termination, secret handling, database backups, structured logs, and a recovery procedure before public launch.
+   Define deployment configuration, TLS termination, secret handling, database backups, and a recovery procedure before public launch.
 
 ### P1 — Important quality and security improvements
 
@@ -492,7 +502,7 @@ The priorities below distinguish blockers to a dependable MVP from later product
 2. Ensure all SQL access paths remain parameterized. Avoid accepting arbitrary SQL condition strings in generic helpers; keep query construction in typed repository functions.
 3. Add tests for database failures and concurrent URL creation/deletion.
 4. Review rate-limit fail-open behavior. The current middleware permits requests when Redis is unavailable. Decide whether this is acceptable for each endpoint and document the trade-off.
-5. Add observability: structured logs, request IDs, latency/error metrics, and alerts for database/cache failures.
+5. Add observability: latency/error metrics, and alerts for database/cache failures.
 6. Fix the Go dependency-cache configuration in CI (`backend/go.sum`).
 7. Keep README setup instructions aligned with the new `backend/` directory.
 
@@ -536,7 +546,7 @@ Keep the next steps narrow and measurable.
 ### Phase 2 — Complete operational fundamentals
 
 - Add a reproducible local environment, preferably with Docker Compose.
-- Add structured logs and basic metrics.
+- Add basic metrics.
 - Define backup and restore procedures.
 - Document required secrets and production environment variables.
 
