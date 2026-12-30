@@ -9,7 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -56,7 +56,7 @@ func initURLSafety() error {
 	if key := os.Getenv("SafeBrowsingAPIKey"); key != "" {
 		safeBrowsing = &sbClient{apiKey: key, http: &http.Client{Timeout: 3 * time.Second}, endpoint: safeBrowsingEndpoint}
 	} else {
-		log.Printf("[WARN] SafeBrowsingAPIKey is not set: Safe Browsing checks are disabled")
+		slog.Warn("SafeBrowsingAPIKey is not set: Safe Browsing checks are disabled")
 	}
 	sbFailClosed = os.Getenv("SafeBrowsingFailClosed") == "true"
 	return nil
@@ -73,7 +73,7 @@ func checkURLSafety(ctx context.Context, rawURL string) error {
 	}
 
 	if reason := blocklistReason(u.Hostname()); reason != "" {
-		log.Printf("[WARN] blocked url at creation: host=%q reason=%s", u.Hostname(), reason)
+		slog.WarnContext(ctx, "blocked url at creation", "host", u.Hostname(), "reason", reason)
 		return fmt.Errorf("%w: %s", ErrBlockedURL, reason)
 	}
 
@@ -166,7 +166,7 @@ func loadBlocklist(path string) error {
 	}
 
 	blockedHosts.Store(&set)
-	log.Printf("[INFO] blocklist loaded: %d domains", len(set))
+	slog.Info("blocklist loaded", "domains", len(set))
 	return nil
 }
 
@@ -177,7 +177,7 @@ func reloadBlocklistOnSIGHUP(path string) {
 	signal.Notify(ch, syscall.SIGHUP)
 	for range ch {
 		if err := loadBlocklist(path); err != nil {
-			log.Printf("[ERROR] blocklist reload: %v", err)
+			slog.Error("blocklist reload failed", "error", err)
 		}
 	}
 }
@@ -260,12 +260,12 @@ func checkSafeBrowsing(ctx context.Context, rawURL string) error {
 	case err == nil:
 		return fmt.Errorf("%w: safe browsing (cached): %s", ErrBlockedURL, v)
 	case !errors.Is(err, redis.Nil):
-		log.Printf("[ERROR] safe browsing cache: %v", err)
+		slog.ErrorContext(ctx, "safe browsing cache failed", "error", err)
 	}
 
 	threats, ttl, err := safeBrowsing.lookup(ctx, rawURL)
 	if err != nil {
-		log.Printf("[ERROR] %v", err)
+		slog.ErrorContext(ctx, "safe browsing lookup failed", "error", err)
 		if sbFailClosed {
 			return ErrSafetyUnavailable
 		}
@@ -278,16 +278,16 @@ func checkSafeBrowsing(ctx context.Context, rawURL string) error {
 			ttl = 5 * time.Minute
 		}
 		if err := redisDB.Set(ctx, key, verdict, ttl).Err(); err != nil {
-			log.Printf("[ERROR] safe browsing cache: %v", err)
+			slog.ErrorContext(ctx, "safe browsing cache failed", "error", err)
 		}
-		log.Printf("[WARN] blocked url at creation: safe browsing=%s", verdict)
+		slog.WarnContext(ctx, "blocked url at creation", "reason", "safe browsing", "threats", verdict)
 		return fmt.Errorf("%w: safe browsing: %s", ErrBlockedURL, verdict)
 	}
 
 	// The API allows caching clean results for longer than it suggests (max 24h).
 	ttl = min(max(ttl, 30*time.Minute), 24*time.Hour)
 	if err := redisDB.Set(ctx, key, "clean", ttl).Err(); err != nil {
-		log.Printf("[ERROR] safe browsing cache: %v", err)
+		slog.ErrorContext(ctx, "safe browsing cache failed", "error", err)
 	}
 	return nil
 }
