@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"time"
 )
 
@@ -45,7 +45,7 @@ func createShortURL(ctx context.Context, longURL string, userID int64) (string, 
 		// Add the short URL and long URL to the database
 		err = insertURL(ctx, &url)
 		if err == nil {
-			log.Printf("Short URL created: %s for user %d\n", link, userID)
+			slog.InfoContext(ctx, "short url created", "url", link, "user_id", userID)
 			return link, nil
 		}
 
@@ -53,7 +53,7 @@ func createShortURL(ctx context.Context, longURL string, userID int64) (string, 
 			return "", fmt.Errorf("create short url: %w", err) // a real failure, don't retry
 		}
 
-		log.Printf("[WARN] short code collision (attempt %d/%d), retrying", attempt, maxCodeAttempts)
+		slog.WarnContext(ctx, "short code collision, retrying", "attempt", attempt, "max_attempts", maxCodeAttempts)
 	}
 
 	return "", fmt.Errorf("create short url: no free code after %d attempts", maxCodeAttempts)
@@ -70,7 +70,7 @@ func deleteURL(ctx context.Context, shortURL string, userID int64) (string, erro
 			cleanupCtx, cancel := cleanupContext(ctx)
 			defer cancel()
 			if cacheErr := evictURL(cleanupCtx, shortURL, false); cacheErr != nil {
-				log.Printf("[ERROR] cache: %v", cacheErr)
+				slog.ErrorContext(ctx, "cache eviction failed", "error", cacheErr, "code", shortURL)
 			}
 		}
 		return "", err
@@ -80,7 +80,7 @@ func deleteURL(ctx context.Context, shortURL string, userID int64) (string, erro
 	cleanupCtx, cancel := cleanupContext(ctx)
 	defer cancel()
 	if err := evictURL(cleanupCtx, shortURL, true); err != nil {
-		log.Printf("[ERROR] cache: %v", err)
+		slog.ErrorContext(ctx, "cache eviction failed", "error", err, "code", shortURL)
 	}
 
 	return "1", nil // the API reports the number of links deleted
@@ -100,7 +100,7 @@ func findURL(ctx context.Context, shortURL string) (*URL, error) {
 		if err == nil || errors.Is(err, ErrNotFound) {
 			// retry the eviction that failed earlier
 			if cacheErr := evictURL(ctx, shortURL, err != nil); cacheErr != nil {
-				log.Printf("[ERROR] %v", cacheErr)
+				slog.ErrorContext(ctx, "cache eviction retry failed", "error", cacheErr, "code", shortURL)
 			}
 		}
 		return url, err
@@ -113,12 +113,12 @@ func findURL(ctx context.Context, shortURL string) (*URL, error) {
 	case errors.Is(err, ErrNotFound): // tombstone
 		return nil, ErrNotFound
 	case errors.Is(err, ErrCacheCorrupt):
-		log.Printf("[ERROR] %v", err)
+		slog.ErrorContext(ctx, "corrupt cache entry", "error", err, "code", shortURL)
 		if err := evictURL(ctx, shortURL, false); err != nil {
-			log.Printf("[ERROR] %v", err)
+			slog.ErrorContext(ctx, "cache eviction failed", "error", err, "code", shortURL)
 		}
 	case !errors.Is(err, ErrCacheMiss):
-		log.Printf("[ERROR] cache: %v", err)
+		slog.ErrorContext(ctx, "cache read failed", "error", err, "code", shortURL)
 	}
 
 	url, err := getURLByCode(ctx, shortURL)
@@ -128,7 +128,7 @@ func findURL(ctx context.Context, shortURL string) (*URL, error) {
 
 	// fill the cache for next time (key = the code only, same as getOneFromCache)
 	if err := setOneToCache(ctx, shortURL, url); err != nil {
-		log.Printf("[ERROR] cache: %v", err)
+		slog.ErrorContext(ctx, "cache write failed", "error", err, "code", shortURL)
 	}
 
 	return url, nil
