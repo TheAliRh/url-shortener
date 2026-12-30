@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -36,7 +36,7 @@ func readyHandler(c *gin.Context) {
 	status, code := "ok", http.StatusOK
 	for name, err := range map[string]error{"postgres": dbErr, "redis": <-redisErr} {
 		if err != nil {
-			log.Printf("[ERROR] readiness: %s: %v", name, err)
+			slog.ErrorContext(c.Request.Context(), "readiness check failed", "error", err, "dependency", name)
 			status, code = "unavailable", http.StatusServiceUnavailable
 		}
 	}
