@@ -2,7 +2,7 @@ package main
 
 import (
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -24,7 +24,7 @@ func handle(h HandlerFunc) gin.HandlerFunc {
 
 		// Client errors (4xx) are expected, so only log server failures
 		if status >= http.StatusInternalServerError {
-			log.Printf("[ERROR] %d %s %s: %v", status, c.Request.Method, c.Request.URL.Path, err)
+			slog.ErrorContext(c.Request.Context(), "request failed", "error", err, "status", status, "method", c.Request.Method, "route", c.FullPath())
 		}
 
 		if c.Writer.Written() {
