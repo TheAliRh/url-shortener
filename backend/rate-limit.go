@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"math"
 	"net/http"
 	"net/netip"
@@ -70,7 +70,7 @@ func rateLimit(rule rateRule, subject func(*gin.Context) string) gin.HandlerFunc
 
 		ok, remaining, retry, err := allow(c.Request.Context(), key, rule)
 		if err != nil {
-			log.Printf("[ERROR] rate limit %s: %v", rule.name, err)
+			slog.ErrorContext(c.Request.Context(), "rate limit check failed", "error", err, "rule", rule.name)
 			c.Next()
 			return
 		}
