@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"time"
 
@@ -68,16 +68,17 @@ func startSessionCleanup(ctx context.Context, interval time.Duration) <-chan str
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 
+		logger := slog.With("worker", "session_cleanup")
 		for ctx.Err() == nil {
 			runCtx, cancel := context.WithTimeout(ctx, sessionCleanupTimeout)
 			n, err := deleteExpiredSessions(runCtx)
 			cancel()
 
 			if n > 0 {
-				log.Printf("Session cleanup: deleted %d expired sessions", n)
+				logger.InfoContext(ctx, "expired sessions deleted", "count", n)
 			}
 			if err != nil && !errors.Is(err, context.Canceled) {
-				log.Printf("[ERROR] session cleanup: %v", err)
+				logger.ErrorContext(ctx, "session cleanup failed", "error", err)
 			}
 
 			select {
