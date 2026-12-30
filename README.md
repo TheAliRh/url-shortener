@@ -166,6 +166,8 @@ go run .
 
 The example configuration binds to `localhost:8080`.
 
+Logs are JSON on standard error. Every response carries `X-Request-ID`; search the logs for that `request_id` to trace a request. Set `GIN_MODE=debug` to run Gin in debug mode.
+
 ### 4. Configure and Start the Frontend
 
 In a second terminal, from the repository root:
