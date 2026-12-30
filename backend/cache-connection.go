@@ -5,7 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
 	"os"
 	"strconv"
@@ -70,7 +70,7 @@ func initCache() error {
 	}
 
 	redisDB = redisClient
-	log.Println("[INFO] Cache connection established successfully")
+	slog.Info("cache connection established")
 	return nil
 }
 
@@ -78,9 +78,9 @@ func closeCache() {
 	if redisDB != nil {
 		err := redisDB.Close()
 		if err != nil {
-			log.Printf("[ERROR] Failed to close cache connection: %v", err)
+			slog.Error("cache close failed", "error", err)
 		}
 		redisDB = nil
-		log.Println("[INFO] Cache connection closed successfully")
+		slog.Info("cache connection closed")
 	}
 }
