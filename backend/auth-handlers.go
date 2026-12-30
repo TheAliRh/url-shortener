@@ -6,7 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -76,7 +76,7 @@ func signupHandler(c *gin.Context) {
 
 	hash, err := hashPassword(ctx, req.Password)
 	if err != nil {
-		log.Printf("[ERROR] signup: hash password: %v", err)
+		slog.ErrorContext(c.Request.Context(), "signup: hash password failed", "error", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal server error"})
 		return
 	}
@@ -90,14 +90,14 @@ func signupHandler(c *gin.Context) {
 			c.JSON(http.StatusConflict, gin.H{"error": "Email already registered"})
 			return
 		}
-		log.Printf("[ERROR] signup: insert user: %v", err)
+		slog.ErrorContext(c.Request.Context(), "signup: insert user failed", "error", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal server error"})
 		return
 	}
 
 	token, expires, err := createSession(ctx, userID)
 	if err != nil {
-		log.Printf("[ERROR] signup: create session: %v", err)
+		slog.ErrorContext(c.Request.Context(), "signup: create session failed", "error", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal server error"})
 		return
 	}
@@ -145,14 +145,14 @@ func loginHandler(c *gin.Context) {
 		fail()
 		return
 	case err != nil:
-		log.Printf("[ERROR] login: find user: %v", err)
+		slog.ErrorContext(c.Request.Context(), "login: find user failed", "error", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal server error"})
 		return
 	}
 
 	ok, err := verifyPassword(ctx, *hash, req.Password)
 	if err != nil {
-		log.Printf("[ERROR] login: verify password: %v", err)
+		slog.ErrorContext(c.Request.Context(), "login: verify password failed", "error", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal server error"})
 		return
 	}
@@ -163,13 +163,13 @@ func loginHandler(c *gin.Context) {
 
 	token, expires, err := createSession(ctx, userID)
 	if err != nil {
-		log.Printf("[ERROR] login: create session: %v", err)
+		slog.ErrorContext(c.Request.Context(), "login: create session failed", "error", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal server error"})
 		return
 	}
 
 	if err := redisDB.Del(ctx, acctKey).Err(); err != nil { // successful login resets this account's counter
-		log.Printf("[ERROR] login: reset rate limit: %v", err)
+		slog.ErrorContext(c.Request.Context(), "login: reset rate limit failed", "error", err)
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -188,7 +188,7 @@ func logoutHandler(c *gin.Context) {
 	if strings.HasPrefix(token, sessionPrefix) {
 		if _, err := dbPool.Exec(c.Request.Context(),
 			`DELETE FROM sessions WHERE token_hash = $1`, hashKey(token)); err != nil {
-			log.Printf("[ERROR] logout: %v", err)
+			slog.ErrorContext(c.Request.Context(), "logout failed", "error", err)
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal server error"})
 			return
 		}
@@ -260,7 +260,7 @@ func rateHit(ctx context.Context, key string, window time.Duration) int64 {
 	pipe.SetNX(ctx, key, 0, window)
 	incr := pipe.Incr(ctx, key)
 	if _, err := pipe.Exec(ctx); err != nil {
-		log.Printf("[ERROR] rate limit: %v", err)
+		slog.ErrorContext(ctx, "rate limit counter failed", "error", err)
 		return 0
 	}
 	return incr.Val()
@@ -270,7 +270,7 @@ func rateCount(ctx context.Context, key string) int64 {
 	n, err := redisDB.Get(ctx, key).Int64()
 	if err != nil {
 		if !errors.Is(err, redis.Nil) {
-			log.Printf("[ERROR] rate limit: %v", err)
+			slog.ErrorContext(ctx, "rate limit counter failed", "error", err)
 		}
 		return 0
 	}
