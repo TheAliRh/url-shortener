@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
 	"net/url"
 	"os"
@@ -66,7 +66,7 @@ func initDB() error {
 		return fmt.Errorf("ping database: %w", err)
 	}
 
-	log.Println("Database connection established")
+	slog.Info("database connection established")
 	return nil
 }
 
@@ -74,6 +74,6 @@ func closeDB() {
 	if dbPool != nil {
 		dbPool.Close()
 		dbPool = nil
-		log.Println("Database connection closed")
+		slog.Info("database connection closed")
 	}
 }
