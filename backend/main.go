@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -244,7 +245,12 @@ func newRouter() *gin.Engine {
 
 	}
 
-	if err := router.SetTrustedProxies(nil); err != nil { // not behind a proxy: use the TCP address only
+	// By default no proxy is trusted and only the TCP address is used.
+	var proxies []string
+	if raw := os.Getenv("TrustedProxies"); raw != "" {
+		proxies = strings.Split(raw, ",")
+	}
+	if err := router.SetTrustedProxies(proxies); err != nil {
 		fatal("proxy setup failed", "error", err)
 	}
 
