@@ -4,6 +4,44 @@ A full-stack URL shortener built with **Go, Gin, PostgreSQL, Redis, React, and V
 
 It provides authenticated link management, public short-link redirects, persistent storage, Redis caching, and URL safety checks. The repository is a work in progress and is intended as a portfolio project.
 
+## Run with Docker Compose
+
+Needs Docker with Compose v2. From the repository root:
+
+```bash
+cp .env.example .env
+# set POSTGRES_PASSWORD in .env, for example to the output of: openssl rand -hex 24
+docker compose up --build -d
+```
+
+Open http://localhost:8080. Nginx serves the front end and forwards the API, health checks and short links to the backend. Only Nginx is published, and only on this machine.
+
+Startup order: PostgreSQL and Redis become healthy, `migrate` applies pending migrations and exits, then the backend and front end start. The backend never migrates by itself.
+
+| Task | Command |
+| --- | --- |
+| Status | `docker compose ps -a` |
+| Logs | `docker compose logs -f backend` |
+| Stop, keeping data | `docker compose down` |
+| Stop and **delete all data** | `docker compose down -v` |
+| Update after pulling | `docker compose up --build -d` |
+| Run migrations only | `docker compose run --rm migrate` |
+| Migration status | `docker compose run --rm migrate migrate status` |
+| Database backup | `docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > backup.sql` |
+
+Back up before an update that includes migrations. Redis holds only cache entries and rate limits, so it has no volume.
+
+### Troubleshooting
+
+- **Backend does not start:** check `docker compose logs migrate`. A failed migration blocks the backend.
+- **Password authentication failed:** PostgreSQL sets the password only when the volume is first created. Restore the old value in `.env`, or delete the data with `docker compose down -v`.
+- **Port already in use:** change `APP_PORT` and `BASE_URL` together.
+- **Unhealthy backend:** `curl http://localhost:8080/health/ready` and check the backend log for `readiness check failed`.
+
+This is a local baseline without TLS. Before exposing it, put HTTPS in front and set `BASE_URL` to the public address. A proxy in front of Nginx also needs Nginx's real-IP settings, or all visitors share its address for rate limiting.
+
+`scripts/smoke-test.sh` builds a separate test stack and checks it end to end (needs `curl`, `jq` and port 18080).
+
 ## Features
 
 - **Short-link creation** — generate seven-character random codes for validated HTTP and HTTPS URLs.
