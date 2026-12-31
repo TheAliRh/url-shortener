@@ -452,4 +452,7 @@ The release currently provides the source code rather than separate precompiled 
 
 ## License
 
-No license is currently specified. Unless a license is added to the repository, do not assume that the source code is available for unrestricted reuse.
+## License
+
+This project is licensed under the MIT License.
+See the [LICENSE](LICENSE) file for details.
