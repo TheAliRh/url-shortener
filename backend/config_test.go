@@ -1,6 +1,11 @@
 package main
 
-import "testing"
+import (
+	"net/http/httptest"
+	"testing"
+
+	"github.com/gin-gonic/gin"
+)
 
 func TestServerAddress(t *testing.T) {
 	tests := []struct {
@@ -67,5 +72,23 @@ func TestServerAddressFromEnv(t *testing.T) {
 				t.Errorf("serverAddressFromEnv() = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestTrustedProxies(t *testing.T) {
+	for proxies, want := range map[string]string{"": "10.0.0.5", "10.0.0.0/8,192.168.0.0/16": "203.0.113.9"} {
+		t.Setenv("TrustedProxies", proxies)
+		r := newRouter()
+		var got string
+		r.NoRoute(func(c *gin.Context) { got = c.ClientIP() })
+
+		req := httptest.NewRequest("GET", "/no/such/route", nil)
+		req.RemoteAddr = "10.0.0.5:1234"
+		req.Header.Set("X-Forwarded-For", "203.0.113.9")
+		r.ServeHTTP(httptest.NewRecorder(), req)
+
+		if got != want {
+			t.Errorf("TrustedProxies=%q: client IP %q, want %q", proxies, got, want)
+		}
 	}
 }
