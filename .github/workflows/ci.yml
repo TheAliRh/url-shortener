@@ -61,3 +61,12 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run build
+  containers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create a throwaway .env
+        run: sed "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(openssl rand -hex 24)/" .env.example > .env
+      - run: docker compose config --quiet
+      - run: docker compose build
+      - run: bash scripts/smoke-test.sh
