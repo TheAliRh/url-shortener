@@ -1,0 +1,5 @@
+.env
+.env.*
+coverage.out
+dump.rdb
+url-shortener
