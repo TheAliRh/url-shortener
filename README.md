@@ -2,113 +2,237 @@
 
 A full-stack URL shortener built with **Go, Gin, PostgreSQL, Redis, React, and Vite**.
 
-It provides authenticated link management, public short-link redirects, persistent storage, Redis caching, and URL safety checks. The repository is a work in progress and is intended as a portfolio project.
+URL Shortener provides authenticated link management, public short-link redirects, persistent storage, Redis caching, rate limiting, and URL safety checks. It is designed as a self-hostable application with a Docker Compose deployment.
 
-## Run with Docker Compose
-
-Needs Docker with Compose v2. From the repository root:
-
-```bash
-cp .env.example .env
-# set POSTGRES_PASSWORD in .env, for example to the output of: openssl rand -hex 24
-docker compose up --build -d
-```
-
-Open http://localhost:8080. Nginx serves the front end and forwards the API, health checks and short links to the backend. Only Nginx is published, and only on this machine.
-
-Startup order: PostgreSQL and Redis become healthy, `migrate` applies pending migrations and exits, then the backend and front end start. The backend never migrates by itself.
-
-| Task | Command |
-| --- | --- |
-| Status | `docker compose ps -a` |
-| Logs | `docker compose logs -f backend` |
-| Stop, keeping data | `docker compose down` |
-| Stop and **delete all data** | `docker compose down -v` |
-| Update after pulling | `docker compose up --build -d` |
-| Run migrations only | `docker compose run --rm migrate` |
-| Migration status | `docker compose run --rm migrate migrate status` |
-| Database backup | `docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > backup.sql` |
-
-Back up before an update that includes migrations. Redis holds only cache entries and rate limits, so it has no volume.
-
-### Troubleshooting
-
-- **Backend does not start:** check `docker compose logs migrate`. A failed migration blocks the backend.
-- **Password authentication failed:** PostgreSQL sets the password only when the volume is first created. Restore the old value in `.env`, or delete the data with `docker compose down -v`.
-- **Port already in use:** change `APP_PORT` and `BASE_URL` together.
-- **Unhealthy backend:** `curl http://localhost:8080/health/ready` and check the backend log for `readiness check failed`.
-
-This is a local baseline without TLS. Before exposing it, put HTTPS in front and set `BASE_URL` to the public address. A proxy in front of Nginx also needs Nginx's real-IP settings, or all visitors share its address for rate limiting.
-
-`scripts/smoke-test.sh` builds a separate test stack and checks it end to end (needs `curl`, `jq` and port 18080).
+[**Latest Release: v1.0.0**](https://github.com/TheAliRh/url-shortener/releases/tag/v1.0.0)
 
 ## Features
 
-- **Short-link creation** — generate seven-character random codes for validated HTTP and HTTPS URLs.
-- **User accounts** — email/password signup, login, and logout.
-- **Private link management** — list, retrieve, and delete links belonging to the authenticated user.
-- **Public redirects** — redirect visitors to the original destination without requiring authentication.
-- **Persistent storage** — PostgreSQL stores users, sessions, and URLs.
-- **Caching** — Redis caches redirect lookups and supports rate limiting and Safe Browsing verdict caching.
-- **URL safety** — local domain blocklist, optional Google Safe Browsing integration, and redirect-time blocklist checks.
-- **API protection** — request body limits, rate limiting, security headers, and bounded HTTP server timeouts.
+- **URL shortening** — Generate seven-character random codes for validated HTTP and HTTPS URLs.
+- **User authentication** — Email/password signup, login, and logout.
+- **Private link management** — Create, list, retrieve, and delete links belonging to the authenticated user.
+- **Public redirects** — Redirect visitors to original URLs without requiring authentication.
+- **PostgreSQL persistence** — Store users, sessions, and URLs.
+- **Redis caching** — Cache redirect lookups and support rate limiting and Safe Browsing verdict caching.
+- **URL safety** — Local domain blocklist, optional Google Safe Browsing integration, and redirect-time blocklist checks.
+- **API protection** — Request body limits, rate limiting, security headers, and bounded HTTP server timeouts.
+- **Health checks** — Separate liveness and readiness endpoints.
+- **Database migrations** — Explicit schema migration workflow.
 - **Frontend** — React interface for authentication and link management.
+- **Containerized deployment** — Docker Compose configuration for the complete application.
+
+## Tech Stack
+
+| Component | Technology |
+|---|---|
+| Backend language | Go 1.26 |
+| HTTP framework | Gin |
+| Database | PostgreSQL |
+| Database driver | pgx |
+| Cache | Redis |
+| Redis client | go-redis |
+| Authentication | Argon2id, database-backed bearer sessions |
+| Frontend | React 19 |
+| Frontend tooling | Vite |
+| Frontend testing | Vitest, Testing Library |
+| Backend quality | Go tests, race detector, `go vet` |
+| Deployment | Docker, Docker Compose, Nginx |
+| CI | GitHub Actions |
 
 ## Architecture
 
 ```text
-                 Browser
-                    |
-             React + Vite UI
-                    |
-               HTTP / JSON
-                    |
-              Go + Gin API
-               /         \
-              /           \
-        PostgreSQL       Redis
-        - users          - redirect cache
-        - sessions       - rate-limit counters
-        - URLs           - Safe Browsing verdicts
-              |
-        Public redirect
-              |
-        Original website
+                  Browser
+                     |
+                     v
+              Nginx / Frontend
+                     |
+                HTTP / JSON
+                     |
+                     v
+                Go + Gin API
+                 /       \
+                /         \
+               v           v
+          PostgreSQL      Redis
+          - Users         - Redirect cache
+          - Sessions      - Rate-limit counters
+          - URLs           - Safety verdict cache
+                |
+                v
+          Public Redirect
+                |
+                v
+          Original Website
 ```
 
-PostgreSQL is the source of truth. Redis is used as a cache and supporting service; cached redirect data is repopulated from PostgreSQL on a cache miss. Link ownership is enforced by the backend for management operations.
+PostgreSQL is the source of truth for application data. Redis provides caching and supporting functionality.
 
-## Tech Stack
+The backend enforces link ownership for management operations. Public redirects do not require authentication.
 
-| Area | Technology |
+Database migrations are executed explicitly by the migration command or Docker Compose migration service. The backend does not automatically modify the database schema on startup.
+
+## Getting Started
+
+### Option 1: Docker Compose (Recommended)
+
+#### Prerequisites
+
+- Docker
+- Docker Compose v2
+
+#### 1. Clone the repository
+
+```bash
+git clone https://github.com/TheAliRh/url-shortener.git
+cd url-shortener
+```
+
+#### 2. Configure environment variables
+
+```bash
+cp .env.example .env
+```
+
+Generate a strong PostgreSQL password:
+
+```bash
+openssl rand -hex 24
+```
+
+Set the generated value as `POSTGRES_PASSWORD` in `.env`.
+
+#### 3. Start the application
+
+```bash
+docker compose up --build -d
+```
+
+#### 4. Open the application
+
+Visit:
+
+```text
+http://localhost:8080
+```
+
+Nginx serves the frontend and forwards API requests, health checks, and short-link requests to the backend.
+
+Only the frontend/Nginx service is published, bound to localhost by default.
+
+### Docker Compose Commands
+
+| Task | Command |
 |---|---|
-| Backend language | Go 1.26.0 |
-| HTTP framework | Gin |
-| Database | PostgreSQL |
-| Database driver | pgx |
-| Cache and rate limiting | Redis, go-redis |
-| Authentication | Argon2id password hashing and database-backed bearer sessions |
-| Frontend | React 19, Vite |
-| Frontend quality | ESLint, Vitest, Testing Library |
-| Backend quality | Go tests, race detector, `go vet` |
+| Check services | `docker compose ps -a` |
+| View backend logs | `docker compose logs -f backend` |
+| View all logs | `docker compose logs -f` |
+| Stop services | `docker compose down` |
+| Rebuild and update | `docker compose up --build -d` |
+| Run migrations | `docker compose run --rm migrate` |
+| Check migration status | `docker compose run --rm migrate migrate status` |
+| Backup database | `docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > backup.sql` |
+| Remove services and data | `docker compose down -v` |
 
-## API
+**Warning:** `docker compose down -v` deletes the PostgreSQL volume and all stored application data.
 
-All management endpoints require an `Authorization: Bearer <token>` header. Obtain a session token through signup or login. Public redirects do not require authentication.
+Back up the database before deploying updates that include migrations.
 
-| Method | Endpoint | Description | Auth |
+Redis stores cache entries and rate-limit data; it does not use a persistent volume in the default Compose configuration.
+
+## Option 2: Local Development
+
+### Prerequisites
+
+- Go version compatible with `backend/go.mod` (currently Go 1.26)
+- Node.js 22 or a compatible version for Vite 8
+- PostgreSQL
+- Redis
+
+### 1. Configure the Backend
+
+```bash
+cd backend
+
+cp .env.example .env
+cp blocklist.example.txt blocklist.txt
+```
+
+Configure the database, Redis, server port, and base URL in `backend/.env`.
+
+For local development, the example base URL is:
+
+```text
+http://localhost:8080
+```
+
+### 2. Run Database Migrations
+
+From the `backend/` directory:
+
+```bash
+go run . migrate
+```
+
+Check migration status:
+
+```bash
+go run . migrate status
+```
+
+Migrations must be applied before starting a new application version. The server does not automatically migrate the database on startup.
+
+### 3. Start the Backend
+
+```bash
+go run .
+```
+
+The backend uses the configuration in `backend/.env`.
+
+Logs are written as JSON to standard error. Responses include an `X-Request-ID` header to help correlate requests with logs.
+
+### 4. Start the Frontend
+
+Open another terminal:
+
+```bash
+cd frontend
+
+cp .env.example .env.development
+npm install
+npm run dev
+```
+
+Open the local URL printed by Vite.
+
+The frontend uses Vite environment variables for API and short-link configuration. See `frontend/.env.example`.
+
+## API Reference
+
+Management endpoints require an authenticated bearer token.
+
+Obtain a session token through signup or login, then include it in requests:
+
+```http
+Authorization: Bearer <token>
+```
+
+### Endpoints
+
+| Method | Endpoint | Description | Authentication |
 |---|---|---|---|
-| `GET` | `/health/live` | Liveness: the process is running. Use for restart checks | No |
-| `GET` | `/health/ready` | Readiness: PostgreSQL and Redis respond (200 or 503). Use for traffic routing | No |
-| `GET` | `/health` | Same as `/health/ready` | No |
-| `GET` | `/:code` | Redirect to the original URL | No |
-| `POST` | `/api/auth/signup` | Create an account | No |
-| `POST` | `/api/auth/login` | Sign in and create a session | No |
-| `POST` | `/api/auth/logout` | End the current session | Yes |
-| `POST` | `/api/url/shorten` | Create a short link | Yes |
-| `GET` | `/api/url/` | List the current user's links | Yes |
-| `GET` | `/api/url/shortened/:shortURL` | Retrieve one of the user's links | Yes |
-| `DELETE` | `/api/url/shortened/:shortURL` | Delete one of the user's links | Yes |
+| GET | `/health/live` | Liveness check | No |
+| GET | `/health/ready` | Readiness check | No |
+| GET | `/health` | Readiness check | No |
+| GET | `/:code` | Redirect to original URL | No |
+| POST | `/api/auth/signup` | Create an account | No |
+| POST | `/api/auth/login` | Authenticate a user | No |
+| POST | `/api/auth/logout` | End the current session | Yes |
+| POST | `/api/url/shorten` | Create a short link | Yes |
+| GET | `/api/url/` | List the current user's links | Yes |
+| GET | `/api/url/shortened/:shortURL` | Retrieve a short link | Yes |
+| DELETE | `/api/url/shortened/:shortURL` | Delete a short link | Yes |
 
 ### Example: Create a Short Link
 
@@ -118,13 +242,15 @@ Request:
 POST /api/url/shorten
 Authorization: Bearer <token>
 Content-Type: application/json
+```
 
+```json
 {
   "long_url": "https://example.com/articles/hello-world"
 }
 ```
 
-Successful response:
+Example response:
 
 ```json
 {
@@ -132,15 +258,21 @@ Successful response:
 }
 ```
 
-The API returns a full short URL using the configured `BaseURL`. The list endpoint accepts optional `limit` and `offset` query parameters (default limit: 50; maximum: 100).
+The returned URL uses the configured `BaseURL`.
+
+The link listing endpoint supports pagination through optional `limit` and `offset` query parameters.
+
+- Default limit: `50`
+- Maximum limit: `100`
 
 ## Project Structure
 
 ```text
-.
+url-shortener/
 ├── .github/
 │   └── workflows/
 │       └── ci.yml
+│
 ├── backend/
 │   ├── migrations/
 │   ├── *.go
@@ -148,118 +280,121 @@ The API returns a full short URL using the configured `BaseURL`. The list endpoi
 │   ├── go.sum
 │   ├── .env.example
 │   └── blocklist.example.txt
+│
 ├── frontend/
 │   ├── src/
 │   ├── public/
 │   ├── package.json
 │   └── .env.example
+│
+├── nginx/
+├── scripts/
+│   └── smoke-test.sh
+│
+├── .env.example
+├── compose.yaml
 └── README.md
 ```
 
-The backend is a Go module located in `backend/`; run Go commands from that directory. The frontend is a separate Vite application in `frontend/`.
+The backend and frontend are maintained as separate applications:
 
-## Getting Started
-
-### Prerequisites
-
-- Go version compatible with `backend/go.mod` (currently Go 1.26.0)
-- Node.js 22 or a compatible version for Vite 8
-- PostgreSQL
-- Redis
-
-### 1. Configure PostgreSQL and Redis
-
-Create a PostgreSQL database (the example uses `url_shortener`) and make sure PostgreSQL and Redis are running.
-
-### 2. Configure the Backend
-
-```bash
-cd backend
-cp .env.example .env
-cp blocklist.example.txt blocklist.txt
-```
-
-Edit `backend/.env` with your database credentials and Redis settings. Set `BaseURL` to the public base URL where short links will be served. For local development, the example is `http://localhost:8080`.
-
-Create or upgrade the database schema (only the `DB*` settings are needed):
-
-```bash
-go run . migrate          # apply pending migrations
-go run . migrate status   # list applied and pending migrations
-```
-
-The server never changes the schema on startup, so run this before starting a new version. With a built binary, use `./url-shortener migrate`.
-
-**Existing database set up with `psql`:** back it up, then run `migrate`. The first three migrations are safe to run again and record the current version.
-
-**Adding a migration:** create `backend/migrations/004_description.sql` starting with `-- +goose Up`, using the next number. Never edit or renumber a migration that has been applied. There are no down migrations: fix mistakes with a new migration, or restore a backup. Each file runs in one transaction; if it fails, it is rolled back and later files are not run.
-
-### 3. Start the Backend
-
-From the `backend/` directory:
-
-```bash
-go run .
-```
-
-The example configuration binds to `localhost:8080`.
-
-Logs are JSON on standard error. Every response carries `X-Request-ID`; search the logs for that `request_id` to trace a request. Set `GIN_MODE=debug` to run Gin in debug mode.
-
-### 4. Configure and Start the Frontend
-
-In a second terminal, from the repository root:
-
-```bash
-cd frontend
-cp .env.example .env.development
-npm install
-npm run dev
-```
-
-Open the local URL printed by Vite. The default frontend API configuration uses the same origin; set `VITE_API_URL` in the frontend environment when the API is hosted on a different origin. Set `VITE_SHORT_BASE` to the base URL used to display generated short links.
+- `backend/` contains the Go API, database access, migrations, and business logic.
+- `frontend/` contains the React application.
+- `nginx/` contains the frontend/reverse-proxy configuration.
+- `scripts/` contains deployment and smoke-testing utilities.
 
 ## Configuration
 
+### Docker Compose Configuration
+
+The root `.env.example` contains the variables used by Docker Compose.
+
+| Variable | Description |
+|---|---|
+| `POSTGRES_PASSWORD` | PostgreSQL password (required) |
+| `POSTGRES_USER` | PostgreSQL username |
+| `POSTGRES_DB` | PostgreSQL database name |
+| `APP_PORT` | Local application port |
+| `BASE_URL` | Base URL used to generate short links |
+| `SAFE_BROWSING_API_KEY` | Optional Google Safe Browsing API key |
+
+### Backend Configuration
+
 Backend configuration is documented in `backend/.env.example`.
 
-| Variable | Purpose |
+Important settings include:
+
+| Variable | Description |
 |---|---|
-| `SessionCleanupInterval` | How often expired sessions are deleted (default `1h`) |
-| `PORT` | Backend listening port, 1–65535 (required) |
-| `HOST` | Backend listening host (optional; empty means all interfaces) |
-| `BaseURL` | Public base URL used to generate short links |
-| `DBHost`, `DBPort`, `DBUser`, `DBPassword`, `DBName`, `DBSSLMode` | PostgreSQL connection |
-| `CacheHost`, `CachePort`, `CachePassword`, `CacheDB`, `CacheTLS` | Redis connection |
+| `PORT` | Backend listening port (required) |
+| `HOST` | Backend listening host |
+| `BaseURL` | Public base URL for generated short links |
+| `DBHost`, `DBPort`, `DBUser`, `DBPassword`, `DBName`, `DBSSLMode` | PostgreSQL connection settings |
+| `CacheHost`, `CachePort`, `CachePassword`, `CacheDB`, `CacheTLS` | Redis connection settings |
 | `CacheTTL` | Redirect cache lifetime |
 | `BlocklistFile` | Local blocked-domain list |
 | `SafeBrowsingAPIKey` | Optional Google Safe Browsing API key |
-| `SafeBrowsingFailClosed` | Whether link creation fails when Safe Browsing is unavailable |
+| `SafeBrowsingFailClosed` | Controls behavior when Safe Browsing is unavailable |
+| `SessionCleanupInterval` | Expired-session cleanup interval |
+| `TrustedProxies` | Trusted proxy addresses or CIDR ranges |
 
-The frontend environment example is `frontend/.env.example`. Vite-exposed variables must use the `VITE_` prefix.
+Refer to the example environment files for the complete configuration and default values.
 
 Never commit real credentials, local `.env` files, or production secrets.
 
-## Tests and Quality Checks
+## Database Migrations
 
-### Backend
+Migrations are maintained in `backend/migrations/`.
 
-Run basic Go tests from `backend/`:
+Apply pending migrations:
 
 ```bash
 cd backend
+go run . migrate
+```
+
+Check migration status:
+
+```bash
+go run . migrate status
+```
+
+When adding a migration:
+
+1. Create a new numbered SQL file.
+2. Start the migration with the required `-- +goose Up` directive.
+3. Never edit or renumber a migration that has already been applied.
+4. Use a new migration to correct an existing schema change.
+
+The migration workflow is explicit: the application does not automatically modify the database schema when it starts.
+
+## Testing and Quality Checks
+
+### Backend
+
+Run from `backend/`:
+
+```bash
 go test ./...
 ```
 
-The CI workflow also runs integration tests against PostgreSQL and Redis:
+Run static analysis:
+
+```bash
+go vet ./...
+```
+
+The integration tests use PostgreSQL and Redis and require the integration test configuration.
+
+Example integration commands:
 
 ```bash
 go vet -tags integration ./...
+
 go test -race -count=1 -tags integration -coverprofile=coverage.out ./...
+
 go tool cover -func=coverage.out
 ```
-
-The integration-tagged tests require the configured PostgreSQL and Redis services and their test environment variables.
 
 ### Frontend
 
@@ -272,10 +407,49 @@ npm test
 npm run build
 ```
 
-GitHub Actions runs backend and frontend checks on pushes to `main` and pull requests.
+### End-to-End Smoke Test
 
-## Current Status and Scope
+The repository includes a Docker-based smoke test:
 
-This project is under active development. The current implementation includes account authentication, per-user URL management, public redirects, PostgreSQL persistence, Redis caching, rate limiting, URL safety checks, and a React frontend.
+```bash
+scripts/smoke-test.sh
+```
 
-It is not presented as a production-ready hosted service. Before public deployment, review the production configuration, TLS and reverse-proxy setup, database and Redis security, operational monitoring, backup/restore procedures, and abuse-prevention policies.
+It builds a separate test stack and checks the application end to end. It requires `curl`, `jq`, and an available port `18080`.
+
+### Continuous Integration
+
+GitHub Actions runs the project's backend and frontend quality checks on pushes to `main` and pull requests.
+
+The workflow includes automated checks such as Go tests, race detection, frontend linting and tests, image builds, and deployment smoke testing.
+
+## Deployment and Security Notes
+
+The default Docker Compose setup is intended as a local deployment baseline, not a fully hardened public production environment.
+
+Before exposing the application publicly:
+
+- Configure HTTPS and TLS termination.
+- Set `BASE_URL` to the actual public address.
+- Review trusted proxy and Nginx real-IP configuration.
+- Secure PostgreSQL and Redis.
+- Configure production secrets and environment variables.
+- Establish database backup and restore procedures.
+- Configure monitoring, logging, and alerting.
+- Review rate limits, abuse prevention, and URL safety policies.
+
+If another reverse proxy is placed in front of Nginx, configure real client IP forwarding correctly. Otherwise, rate limiting may identify all visitors by the proxy's address.
+
+## Release
+
+The first stable MVP release is:
+
+**[v1.0.0 — GitHub Release](https://github.com/TheAliRh/url-shortener/releases/tag/v1.0.0)**
+
+The release represents the first completed MVP milestone, including the core application workflows, backend and frontend integration, database migrations, automated checks, and reproducible Docker Compose deployment.
+
+The release currently provides the source code rather than separate precompiled binary packages.
+
+## License
+
+No license is currently specified. Unless a license is added to the repository, do not assume that the source code is available for unrestricted reuse.
